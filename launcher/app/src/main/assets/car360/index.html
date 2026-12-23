@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!-- car360/index.html —— 36 帧看车页（Android 4.4.3 的 WebView / Chromium 33 兼容，只用 ES5）。
+     原生层（Car360Web）把这份 HTML 读出来，在 <head> 后面插一行 window.__CAR360_START__ = "#c=…&p=…"（启动参数，
+     格式见 storage.js），用 loadDataWithBaseURL 装进来；其余资源照相对路径从 assets/car360/ 取。
+     页面本身只画一辆车和一行提示（加载进度、「左右拖动」、出错说明都画在 canvas 上）；
+     复位、车色按钮和编辑面板是 Java 原生画的，风格和车机其它部分一致。背景必须透明，透出卡片底色。
+     页面从 config/frames.json 读帧图清单、images/ 读帧图和车身遮罩，所以不能直接双击用 file:// 打开，
+     要起一个静态服务（tools/check_car360.js 会自己起）。 -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<script>
+/* 脚本一出错就报给原生层（不然页面卡在加载中，要等 20 秒看门狗，还不知道为什么）。 */
+window.onerror = function (msg, src, line) {
+    var b = window.AndroidCar;
+    if (b && b.onFail) b.onFail('脚本出错：' + msg + '（' + src + ':' + line + '）');
+    return false;
+};
+</script>
+<link rel="stylesheet" href="css/viewer.css">
+</head>
+<body>
+<!-- 没有 Java 桥的时候（桌面浏览器里单独打开）才显示的复位按钮；车机上有原生的「复位」芯片 -->
+<div id="reset">复位</div>
+<canvas id="stage"></canvas>
+<script src="js/gesture.js"></script>
+<script src="js/storage.js"></script>
+<script src="js/color.js"></script>
+<script src="js/plate.js"></script>
+<script src="js/viewer.js"></script>
+<script>
+(function () {
+    'use strict';
+    var bridge = window.AndroidCar || null;
+    try {
+        Car360.API.boot(document.getElementById('stage'), {
+            ready: function () { if (bridge && bridge.onReady) bridge.onReady(); },
+            fail: function (why) { if (bridge && bridge.onFail) bridge.onFail(String(why)); },
+            warn: function (why) { if (bridge && bridge.onWarn) bridge.onWarn(String(why)); },
+            /* { frame, zoom, hit }：Java 把帧号和缩放落盘，下次进来还是这个角度；
+             * hit 是车在画面上的包围盒，Java 靠它判断「按没按到车」。 */
+            view: function (v) { if (bridge && bridge.onView) bridge.onView(JSON.stringify(v)); }
+        });
+    } catch (e) {
+        if (bridge && bridge.onFail) bridge.onFail('页面起不来：' + e);
+        else throw e;
+    }
+    if (!bridge) {                                  // 桌面浏览器：给自己一个复位按钮
+        var pill = document.getElementById('reset');
+        pill.className = 'on';
+        pill.onclick = function () { Car360.API.resetView(); };
+    }
+    /* 页面销毁前释放：停掉动画、丢掉帧图和遮罩、把 canvas 缩成 0（见 Car360.API.dispose）。 */
+    function dispose() { Car360.API.dispose(); }
+    window.addEventListener('pagehide', dispose, false);
+    window.addEventListener('beforeunload', dispose, false);
+})();
+</script>
+</body>
+</html>

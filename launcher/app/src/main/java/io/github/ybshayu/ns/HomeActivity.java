@@ -31,6 +31,7 @@ import io.github.ybshayu.ns.ui.WallpaperView;
 import io.github.ybshayu.ns.ui.home.DockBar;
 import io.github.ybshayu.ns.ui.home.StatusBar;
 import io.github.ybshayu.ns.ui.home.HomeScreen;
+import io.github.ybshayu.ns.ui.minim.Car3DView;
 import io.github.ybshayu.ns.ui.page.AppsPage;
 import io.github.ybshayu.ns.ui.page.Page;
 import io.github.ybshayu.ns.ui.page.ScenarioPage;
@@ -313,6 +314,43 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                     }, 900);
         }
 
+        /* 调试用 —— 极简页车模：`--es carPlate 粤B12345 --ei carColor -12345 --ef carFrame 12 --ef carZoom 1.5`
+         * 先把车牌 / 车色 / 停在第几帧和缩放写进设置再重建极简页，配合截图核对
+         * （carFrame 是 0 起的帧号，和 carZoom 一起存；下次启动看车页按它恢复，核对「配置保存」用）。
+         * `--ef carYaw 30 --ef carPitch 50` 同理，是低模替身的角度。
+         * `--ez openCarEditor true` 直接打开「车模」编辑浮层。
+         * 真机上看 36 帧看车不对时还有一个开关：`--ez car3dOff true` 关掉它只用低模，再传 false 即恢复。
+         * 和上面几个一样，是因为这台手机点击被系统吞掉、点不进去。 */
+        if (getIntent() != null && (getIntent().hasExtra("carYaw") || getIntent().hasExtra("carPitch")
+                || getIntent().hasExtra("carPlate") || getIntent().hasExtra("carColor")
+                || getIntent().hasExtra("carFrame") || getIntent().hasExtra("carZoom")
+                || getIntent().hasExtra("openCarEditor") || getIntent().hasExtra("car3dOff"))) {
+            final boolean angle = getIntent().hasExtra("carYaw") || getIntent().hasExtra("carPitch"),
+                    color = getIntent().hasExtra("carColor"),
+                    frame = getIntent().hasExtra("carFrame");
+            final float carYaw = getIntent().getFloatExtra("carYaw", prefs.getCarYaw());
+            final float carPitch = getIntent().getFloatExtra("carPitch", prefs.getCarPitch());
+            final float carFrame = getIntent().getFloatExtra("carFrame", prefs.getCarFrame());
+            final float carZoom = getIntent().getFloatExtra("carZoom", prefs.getCarZoom());
+            final String carPlate = getIntent().getStringExtra("carPlate");
+            final int carColor = getIntent().getIntExtra("carColor", prefs.getCarColor());
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    new Runnable() {
+                        public void run() {
+                            if (angle) prefs.setCarAngle(carYaw, carPitch);
+                            if (carPlate != null) prefs.setCarPlate(carPlate);
+                            if (color) prefs.setCarColor(carColor);
+                            if (frame) prefs.setCarFrame(carFrame, carZoom);
+                            if (getIntent().hasExtra("car3dOff")) prefs.setCar3dOff(getIntent().getBooleanExtra("car3dOff", false));
+                            if (home != null) home.refreshMinimTheme();
+                            if (getIntent().getBooleanExtra("openCarEditor", false)) {
+                                showPage(PAGE_SETTINGS);
+                                openCarEditor();
+                            }
+                        }
+                    }, 900);
+        }
+
         /* 应用仓库：PackageManager 动态查询 + 安装/卸载广播同步 */
         appRepo = new AppRepo(this);
         appRepo.start();
@@ -506,6 +544,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         hub.setUiMuted(false);
         hub.notifyAllUi();
         io.github.ybshayu.ns.data.Heading.start(this);   // 指南针 GPS 航向
+        io.github.ybshayu.ns.ui.minim.Car360Web.resumeAll();   // 36 帧看车的 WebView 恢复
         refresh();
         main.removeCallbacks(tick);
         main.post(tick);
@@ -519,6 +558,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         updateWallpaperPlayback();
         io.github.ybshayu.ns.data.Heading.stop();
         hub.setUiMuted(true);
+        io.github.ybshayu.ns.ui.minim.Car360Web.pauseAll();    // 36 帧看车的 WebView 暂停（页面静止时本来也不渲染）
         main.removeCallbacks(tick);
         main.removeCallbacks(refreshTask);
         refreshPending = false;
@@ -530,6 +570,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         if (dynamicWallpaper != null) dynamicWallpaper.setVideo("");
         ThemeState.removeListener(this);
         if (appRepo != null) appRepo.stop();
+        io.github.ybshayu.ns.ui.minim.Car360Web.destroyAll();   // 36 帧看车的 WebView：主页那个和设置页预览那个
         main.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
@@ -662,6 +703,11 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 hub.logPublic("NAV", "用户点 X → 发送 10010 结束高德导航");
                 hub.clearNavigation();   // 立刻收起导航态，不等 30 秒过期
                 toast("已退出导航");
+            }
+
+            /** 极简导航卡车模位的「车色」芯片：打开车模编辑浮层。 */
+            public void onOpenCarEditor() {
+                openCarEditor();
             }
 
             public void onToggle(int which, boolean on) {
@@ -850,6 +896,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 refreshHomeLockDesc();
             }
 
+            /* 车模的设置变了不用通知主页：Car3DHost 自己监听 Prefs，主页和设置页预览里的车会跟着变。 */
+
             public void onOpenPage(int which) {
                 switch (which) {
                     /* v2.5.7：case 0（方向盘按键页）随方控一起删除。 */
@@ -909,6 +957,16 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         boolean onInnerPage = current >= 0;
         boolean infoPage = home != null && home.pageIndex() == 1;
         dock.setVisibility(onInnerPage || infoPage ? View.VISIBLE : View.GONE);
+    }
+
+    /**
+     * 打开「车模」编辑浮层（车漆 / 车牌 / 牌面颜色）。浮层压在 stage 上，
+     * 所以从极简页的「车色」芯片进来时不用切到设置页，关掉就回到极简页。
+     */
+    private void openCarEditor() {
+        if (pages[PAGE_SETTINGS] instanceof SettingsPage) {
+            ((SettingsPage) pages[PAGE_SETTINGS]).showCarEditor();
+        }
     }
 
     private void showPage(int index) {
@@ -1718,7 +1776,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                      * v2.9.2：卡片页应用条内横滑选 app 时也让路——否则同一份
                      * 手势既滑 app 又翻页（用户实测"明明在选 app 却翻了页"）。
                      * 让路条件带方向：应用条还能往这个方向滑才让（贴尽头继续
-                     * 同向滑 = 翻页意图，手势照常接管）。 */
+                     * 同向滑 = 翻页意图，手势照常接管）。
+                     * 车模：极简导航卡上的车被拖着转的时候也让路，不然一拖车就翻主页。 */
                     // 阈值按比例：见上面边缘带的说明
                     float dx = ev.getX() - pageDownX;
                     float dy = ev.getY() - pageDownY;
@@ -1727,6 +1786,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                     if (Math.abs(dx) > need && Math.abs(dx) > Math.abs(dy) * 1.6f
                             && !home.canSwipeAppsAt(rawDownX, swipeDir)
                             && !homeLocked()
+                            && !Car3DView.isDragging()
                             && (quickPanel == null || !quickPanel.isShowing())) {
                         pageFired = true;
                         /* v1.9.16：三页循环——左滑下一页、右滑上一页，两端自动绕回。 */
@@ -1734,7 +1794,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                         home.setPage(np, true);
                         return true;
                     }
-                } else if (current >= 0 && !pageFired && edgeSide == 0 && !downOnDock) {
+                } else if (current >= 0 && !pageFired && edgeSide == 0 && !downOnDock
+                        && !Car3DView.isDragging()) {
                     // 内页之间翻页：左滑下一页 / 右滑上一页
                     float dx2 = ev.getX() - pageDownX;
                     float dy2 = ev.getY() - pageDownY;

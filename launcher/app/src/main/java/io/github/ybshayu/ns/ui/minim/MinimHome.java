@@ -29,6 +29,7 @@ import io.github.ybshayu.ns.ui.Ui;
  *   <li><b>轻点卡片</b>：展开/收起该卡（唯一的"改大小"入口）。</li>
  *   <li><b>长按卡片</b>：拾起（卡变半透明）——接着横拖 = 与最近的卡互换槽位。</li>
  *   <li>天气应用卡内的应用翻页区**不抢手势**（{@link MinimAppCard#handlesHorizontal}）。</li>
+ *   <li>导航卡里的车模：按住拖 = 转车、双指 = 缩放（{@link Car3DHost}）；在车上轻点、长按仍然转给卡片。</li>
  * </ul>
  *
  * <p>v1.9.13：按用户要求把卡片之间的**白色竖条加回来**（和 v1.9.8 之前一样的外观），
@@ -65,6 +66,8 @@ public class MinimHome extends FrameLayout {
         void onExitNav();
         /** 极简页左上角 NiSA：切昼夜。 */
         void onBrandClick();
+        /** 导航卡车模位的「车色」芯片：打开车模编辑浮层。 */
+        void onOpenCarEditor();
         void onHomeLockChanged(boolean locked);
     }
 
@@ -108,15 +111,15 @@ public class MinimHome extends FrameLayout {
          * 结构变化一律即时完成，既正确又省主线程。 */
         addView(row, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        buildCards(c);
+        buildCards(c, null);
         brand = new BrandControl(c);
         addView(brand, Ui.flpm(88, 48, Gravity.TOP | Gravity.START, 22, 0, 0, 0));
     }
 
     /* ---------- 卡片装配 ---------- */
 
-    private void buildCards(Context c) {
-        navCard = new MinimNavCard(c);
+    private void buildCards(Context c, Car3DHost car) {
+        navCard = new MinimNavCard(c, prefs, car);
         musicCard = new MinimMusicCard(c);
         appCard = new MinimAppCard(c, repo, prefs);
         cardViews[NAV] = navCard;
@@ -142,6 +145,10 @@ public class MinimHome extends FrameLayout {
 
             public void onBrandClick() {
                 if (listener != null) listener.onBrandClick();
+            }
+
+            public void onOpenCarEditor() {
+                if (listener != null) listener.onOpenCarEditor();
             }
         });
         musicCard.setListener(new MinimMusicCard.Listener() {
@@ -187,8 +194,10 @@ public class MinimHome extends FrameLayout {
         /* v1.9.29：旧应用卡还注册在 AppRepo 上，重建前必须摘掉，否则每次
          * 昼夜切换都会多留一个监听器，应用列表变化时越积越多的卡一起 rebuild。 */
         if (appCard != null) repo.removeListener(appCard);
+        /* 车模位（里面是 WebView 和整个 3D 场景）跨昼夜保留：重建它要重新加载模型，切一次昼夜等一两秒不值当。 */
+        Car3DHost car = navCard == null ? null : navCard.carHost();
         row.removeAllViews();
-        buildCards(getContext());
+        buildCards(getContext(), car);
         refreshHomeLock();
     }
 
@@ -196,6 +205,8 @@ public class MinimHome extends FrameLayout {
     public void onShown() {
         refreshHomeLock();
         if (appCard != null) appCard.onShown();
+        /* 看车页（WebView）第一次进这一页才建；已经建着的这里什么都不做 */
+        if (navCard != null) navCard.carHost().show();
     }
 
     public void refreshHomeLock() {

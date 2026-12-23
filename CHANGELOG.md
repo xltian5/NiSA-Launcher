@@ -1,5 +1,20 @@
 # 更新记录
 
+## v1.0.4（36 帧看车：页面、原生与真实 36 帧车图 / 遮罩 / 车牌坐标）
+
+- 极简页导航卡的车位从静态图换成 **360° 拖动看车**：36 帧车图序列，不用 GLB / GLTF / Three.js / WebGL；页面在 `assets/car360`（html + css + 五个 js），住在一块只占车位那块空档的透明 WebView 里（`Car360Web`），不顶掉整个首页；低模车 `Car3DView` 垫底，页面就绪后隐藏
+- 操作：按住左右拖转车（按拖动距离切帧，灵敏度 18 帧 / 屏宽，可在 `config/frames.json` 改），松手带惯性减速；鼠标左键拖动、滚轮缩放（1–3 倍，以指针为中心）；单指滑、双指捏合；左下角「复位」「车色」两枚芯片：复位角度 / 缩放，车色打开设置页的编辑面板；双击复位
+- 改造前的旧版（v1.0.4 早期 GLB 方案）已撤掉：`assets/car3d`、Three.js、GLTFLoader、Nissan X-Trail 模型及构建 / 检查脚本移到 `_scratch/old-glb/` 备份（未进版本库）
+- 车身改色用**逐帧遮罩局部混色**，不是 CSS filter：`images/masks/<帧名>_mask.png` 只有 alpha 有意义，改色只在遮罩盖住的像素上按原图亮度换色相，高光 / 阴影保留；暗于原车色的按 `sqrt(亮度 / 原车色亮度)` 取目标色（开平方提亮暗部，否则深蓝原车的阴影漆面改白 / 银会发炭灰），亮于原车色的朝白挪；玻璃、轮胎、轮毂、灯、格栅、镀铬、车牌、背景由遮罩排除；缺任何一张遮罩就不改色并提示。预设：深蓝（出厂原车色 `Car3D.DEFAULT_BODY = #293860`）、珍珠白、亮黑、银灰、红、棕金属漆 + 自定义
+- 车牌：每帧在 `config/plate-positions.json` 里各有一组前牌 / 后牌四角坐标（归一化 0..1，顺序 左上、右上、右下、左下，看不到写 null），Canvas 把一张牌面竖切 16 条仿射拼成四边形，随视角透视变化（整块窄于约 4 个 CSS 像素才不画，侧视只剩十几像素宽的牌仍画）；文字、底色、文字色可改（蓝牌默认、8 位新能源默认绿牌），空文字不出牌
+- 页面按目标 WebView（Android 4.4.3 自带的 Chromium 33）写：ES5，无 PointerEvent / touch-action 依赖，统一用 mouse + touch 事件；只在拖动、惯性、改参数时重绘；页面隐藏暂停惯性、恢复重绘；限 dpr ≤ 1.5；帧图、遮罩各加载一次；销毁时 `dispose()` 释放 Canvas / 位图 / 动画
+- 原生接入：`Car360Web` 用 `shouldInterceptRequest` 从 assets 出页面（`https://appassets.androidplatform.net/assets/car360/`），透明背景，复用原左导航卡的车位与触摸路由（车外的触摸照常给原生控件）；`Car360Web.setColor / setPlate / setNight / resetView / cancelTouch` 调页面；页面经 `AndroidCar.onReady / onFail / onWarn / onView` 回调，就绪 / 失败走看门狗（20 秒超时退回低模）
+- 配置保存沿用 `Prefs`：当前帧号与缩放（`carFrame` / `carZoom`）、车身颜色、车牌文字 / 底色 / 文字色、开关；重开首页恢复上次停的帧与缩放（`Car3D.startHash` → 页面 hash `#c=…&p=…[&pb=…][&pf=…][&n=1][&f=…&z=…]`）
+- 新增素材工具（都在 `tools/`）：`car360_assets.py`（import 36 张车图并自然排序、校验、转码；scan 查缺图 / 重复 / 方向不连续、估原车色、出拼图；masks 按原车色自动分割车身漆面并出复查叠图；check 清点缺项；selftest 用合成车图自检）、`car360_annotator.html`（浏览器里逐帧拖车牌四角、笔刷涂 / 擦遮罩，直接写回素材目录）、`car360_plates.py`（从原图黄色牌自动定位四角，生成 `plate-positions.json`）、`car360_order_map.txt`（源图 → 帧号对应表）、`check_annotator.js`（标注工具冒烟检查）、`check_car360.js`（看车页的自动化验收：合成帧图 + 无头浏览器，模拟 Chromium 33 缺的 API）
+- **真实素材已入库**（源图 `D:\androidWork\Pic` 的 36 张 `*~1200x0.webp`，1200×800 透明底）：文件名是哈希，先按缩图两两距离 + 最近邻 + 2-opt 恢复绕车一圈的 10° 步进顺序，再 `car360_assets.py import` 成 `frame_001.webp … frame_036.webp`（720×480，共约 1.0 MB）；`scan --start 27` 估出原车色 `#293860`、`spin = 1`、起始帧 27（前脸 + 左侧 3/4）；`masks` 自动分割 36 张车身遮罩（360×240，小连通块阈值降到 0.5% 以保留保险杠阴影漆面）；车牌四角从原车图里的黄色牌自动定位写入 `config/plate-positions.json`（前牌 1–4、26–36，后牌 8–22，共 30 帧有牌，其余为 null）；`Car3D`、`viewer.js`、低模自检与看车页检查的默认原车色同步改为 `#293860`；`check_car360.js` 加 `--real` 模式直接验入库的真实 36 帧（63 项通过、20 项仅合成帧图适用而跳过），APK 约 1.6 MB
+- 真机兼容（用户装包后车位仍是低模、看车页没出来）：主文档不再走 `loadUrl(虚拟地址)` + 拦截（KitKat 上主文档请求不保证调 `shouldInterceptRequest`），改成 Java 读 `index.html`、把启动参数作为 `window.__CAR360_START__` 插进 `<head>`，用 `loadDataWithBaseURL(虚拟地址)` 装载，子资源（脚本、样式、图片、XHR）照旧由拦截从 assets 出；XHR 读配置时 `status === 0` 但有正文也算成功；`index.html` 加 `window.onerror` 与 `boot` 的 try/catch，脚本出错立即 `onFail`；看车页起不来时 `Car3DHost` 在车位左上角显示原因并可点击重试（含 `car3dOff` 调试开关提示），不再静默退回低模
+- 真机上还没验收：WebView 透明叠加、触摸从原生转给页面、逐像素改色在 i.MX6 上的耗时、36 帧解码内存、SharedPreferences 落盘都只有电脑上的检查（见 README「36 帧看车」一节）
+
 ## v1.0.3（动态壁纸，本地验收中）
 
 - 三主页车道统一使用同一套 84 个图标和车道组件：极简页去掉独立小框，推荐箭头加短横线；按可用宽度等比排布，极简卡展开/收起同步缩放。普通/推荐色沿用昼夜自定义设置；未知编号显示占位，避免误画成直行。

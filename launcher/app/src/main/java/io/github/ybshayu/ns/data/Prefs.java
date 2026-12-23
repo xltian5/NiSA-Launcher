@@ -305,6 +305,114 @@ public final class Prefs {
         sp.edit().putInt(K_MINIM_EXPAND, idx).apply();
     }
 
+    /* ---------- 极简页车模：车色、车牌、角度 ---------- */
+
+    private static final String K_CAR_COLOR = "carColor", K_CAR_PLATE = "carPlate",
+            K_CAR_YAW = "carYaw", K_CAR_PITCH = "carPitch",
+            K_CAR_PLATE_BG = "carPlateBg", K_CAR_PLATE_FG = "carPlateFg",
+            K_CAR_FRAME = "carFrame", K_CAR_ZOOM = "carZoom", K_CAR3D_OFF = "car3dOff";
+
+    /** 车身色（ARGB）。默认原车色深蓝（车图里车就是这个颜色）。 */
+    public int getCarColor() {
+        return sp.getInt(K_CAR_COLOR, io.github.ybshayu.ns.ui.minim.Car3D.DEFAULT_BODY);
+    }
+
+    public void setCarColor(int color) {
+        sp.edit().putInt(K_CAR_COLOR, color).apply();
+    }
+
+    /** 车牌：省份 + 地区字母 + 号码；空串 = 没上牌。 */
+    public String getCarPlate() {
+        return sp.getString(K_CAR_PLATE, "京A12345");
+    }
+
+    public void setCarPlate(String plate) {
+        sp.edit().putString(K_CAR_PLATE, plate == null ? "" : plate).apply();
+    }
+
+    /** 方位角（度）。0 = 车尾正对人，出厂 22。 */
+    public float getCarYaw() {
+        return sp.getFloat(K_CAR_YAW, io.github.ybshayu.ns.ui.minim.Car3D.DEFAULT_YAW);
+    }
+
+    /** 俯角（度）。出厂 38，只从上往下看。 */
+    public float getCarPitch() {
+        return sp.getFloat(K_CAR_PITCH, io.github.ybshayu.ns.ui.minim.Car3D.DEFAULT_PITCH);
+    }
+
+    /** 拖完一次车写一次，两个角一起落盘。 */
+    public void setCarAngle(float yaw, float pitch) {
+        sp.edit().putFloat(K_CAR_YAW, yaw)
+                .putFloat(K_CAR_PITCH, io.github.ybshayu.ns.ui.minim.Car3D.clampPitch(pitch)).apply();
+    }
+
+    /** 车牌底色 / 文字色（"#rrggbb"）。空串 = 出厂值（蓝牌，8 位新能源绿牌；白字）。 */
+    public String getCarPlateBg() {
+        return plateColor(sp.getString(K_CAR_PLATE_BG, ""));
+    }
+
+    public String getCarPlateFg() {
+        return plateColor(sp.getString(K_CAR_PLATE_FG, ""));
+    }
+
+    /** 存之前验一遍：只认 "#rrggbb"；别的（空串、写坏的）都当出厂值。 */
+    public void setCarPlateBg(String hex) {
+        sp.edit().putString(K_CAR_PLATE_BG, plateColor(hex)).apply();
+    }
+
+    public void setCarPlateFg(String hex) {
+        sp.edit().putString(K_CAR_PLATE_FG, plateColor(hex)).apply();
+    }
+
+    /** 读出来、存进去都过一遍：只认 "#rrggbb"，统一成小写带 #；别的当出厂值（空串）。 */
+    private static String plateColor(String s) {
+        int c = s == null ? 0 : io.github.ybshayu.ns.ui.minim.Car3D.parseHex(s, 0);
+        return c == 0 ? "" : io.github.ybshayu.ns.ui.minim.Car3D.hex(c);
+    }
+
+    /** 从来没存过视角 = 用出厂视角（config/frames.json 的 start 那一帧，不放大）。 */
+    public boolean hasCarFrame() {
+        return sp.contains(K_CAR_FRAME) && sp.contains(K_CAR_ZOOM);
+    }
+
+    /** 36 帧里停在第几帧（0 起）。 */
+    public float getCarFrame() {
+        return sp.getFloat(K_CAR_FRAME, 0f);
+    }
+
+    public float getCarZoom() {
+        return sp.getFloat(K_CAR_ZOOM, 1f);
+    }
+
+    /** 看车页每停一次写一次：停在第几帧、缩放倍率（1 ~ 3，页面那边的定义）。 */
+    public void setCarFrame(float frame, float zoom) {
+        sp.edit().putFloat(K_CAR_FRAME, frame).putFloat(K_CAR_ZOOM, zoom).apply();
+    }
+
+    /** 真机调试开关：关掉 36 帧看车只用低模。adb 传 extra 打开，见 HomeActivity。 */
+    public boolean getCar3dOff() {
+        return sp.getBoolean(K_CAR3D_OFF, false);
+    }
+
+    public void setCar3dOff(boolean off) {
+        sp.edit().putBoolean(K_CAR3D_OFF, off).apply();
+    }
+
+    /** 这把钥匙是不是车模的。看车页靠它只在车漆 / 车牌 / 调试开关变了的时候才动手。 */
+    public boolean isCarPref(String key) {
+        return K_CAR_COLOR.equals(key) || K_CAR_PLATE.equals(key) || K_CAR_PLATE_BG.equals(key)
+                || K_CAR_PLATE_FG.equals(key) || K_CAR3D_OFF.equals(key);
+    }
+
+    /** 监听设置变化：改了什么就回调一次（在写入的那个线程上）。 {@link #isCarPref} 用来筛。 */
+    public void listen(SharedPreferences.OnSharedPreferenceChangeListener l) {
+        sp.registerOnSharedPreferenceChangeListener(l);
+    }
+
+    public void unlisten(SharedPreferences.OnSharedPreferenceChangeListener l) {
+        sp.unregisterOnSharedPreferenceChangeListener(l);
+    }
+
     /* ---------- 快捷面板（卡片主页两侧上滑弹出的 2×2 四应用，与常用应用独立保存） ---------- */
 
     private static final String K_QUICK_APPS = "quickApps";

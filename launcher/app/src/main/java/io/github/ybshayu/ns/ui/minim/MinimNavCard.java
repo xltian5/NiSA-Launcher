@@ -10,6 +10,7 @@ import android.widget.TextView;
 
 import io.github.ybshayu.ns.R;
 import io.github.ybshayu.ns.data.DataHub;
+import io.github.ybshayu.ns.data.Prefs;
 import io.github.ybshayu.ns.ui.LaneStripView;
 import io.github.ybshayu.ns.ui.Palette;
 import io.github.ybshayu.ns.ui.Ui;
@@ -22,7 +23,8 @@ import io.github.ybshayu.ns.ui.home.TrafficSignalStrip;
  *
  * <pre>
  * 卡面      theme_minim_item_nav_bg（浅色天光）/ _drak（深色）
- * 车模      MinimCarView（v2.9.0 起路面移除，车模住弹性空档，昼夜双图）
+ * 车模      Car3DHost（36 帧看车：36 张车图跑在透明 WebView 里；没就绪 / 不可用时垫着低模。
+ *           按住拖动转车、双指缩放，车色车牌在设置里改；车模住弹性空档）
  * 顶部卡    theme_minim_item_nav_top_bg 圆角 18（白天 80% 白 / 夜间 8% 白）
  *   转向箭头 hud_sou1..28（与卡片页/信息页共用映射）
  *   车道      land_N（mm_land_N，40×55，昼夜取图相反）+ 1dp 分隔线
@@ -46,9 +48,11 @@ public class MinimNavCard extends RoundedCard {
         void onExitNav();
         /** 极简页左上角的 NiSA：切昼夜（顶栏隐藏后保留这个入口）。 */
         void onBrandClick();
+        /** 车模位左下角的「车色」芯片：打开车模编辑浮层。 */
+        void onOpenCarEditor();
     }
 
-    private final MinimCarView car;
+    private final Car3DHost car;
     private final LinearLayout topCard;
     private final LinearLayout nvMain;
     private final ImageView arrow;
@@ -81,7 +85,11 @@ public class MinimNavCard extends RoundedCard {
     private int lastTmcHash = Integer.MIN_VALUE;
     private int lastArrowRes = Integer.MIN_VALUE;
 
-    public MinimNavCard(Context c) {
+    /**
+     * @param carIn 昼夜切换前那张导航卡上的车模位，有的话整个搬过来（WebView 不重建，模型不用重新加载）；
+     *              null = 新建
+     */
+    public MinimNavCard(Context c, Prefs prefs, Car3DHost carIn) {
         super(c);
         /* 卡底：垂直渐变（昼 210,221,239→244,246,248 / 夜 42,60,89→40,50,69） */
         android.graphics.drawable.GradientDrawable bg =
@@ -93,14 +101,23 @@ public class MinimNavCard extends RoundedCard {
         bg.setCornerRadius(0f);
         setBackground(bg);
 
-        /* ---- 车模（v2.9.0：路面移除；车模住竖向布局流的弹性空档，见 MinimCarView。
+        /* ---- 车模（v2.9.0：路面移除；车模住竖向布局流的弹性空档，见 Car3DHost。
          * 放在 col 末尾 spacer 的位置——顶部卡/红绿灯/电子眼/车道行占多少它就让多少，
-         * 车底贴向 cj 条/快捷行一侧，结构上永远压不到其它内容。 ---- */
+         * 车底贴向 cj 条/快捷行一侧，结构上永远压不到其它内容。
+         * 按在车上轻点 / 长按转给本卡，和点卡片别处一致。 ---- */
 
         LinearLayout col = Ui.col(c);
         addView(col, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        car = new MinimCarView(c);
+        car = carIn != null ? carIn : new Car3DHost(c, prefs);
+        if (carIn != null && carIn.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) carIn.getParent()).removeView(carIn);   // 先从旧卡片的布局里摘下来
+        }
+        car.setCard(this, new Car3DHost.Listener() {
+            public void onOpenCarEditor() {
+                if (listener != null) listener.onOpenCarEditor();
+            }
+        });
 
         /* ---- 顶部卡（theme_minim_item_nav_top_bg，圆角 18） ---- */
         topCard = Ui.col(c);
@@ -288,6 +305,11 @@ public class MinimNavCard extends RoundedCard {
 
     public void setListener(Listener l) {
         listener = l;
+    }
+
+    /** 车模位。昼夜切换重建卡片时由 {@link MinimHome#rebuild} 交给下一张导航卡接着用。 */
+    Car3DHost carHost() {
+        return car;
     }
 
     private int s(float base) {

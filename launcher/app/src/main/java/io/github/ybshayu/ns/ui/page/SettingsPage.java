@@ -13,6 +13,7 @@ import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import io.github.ybshayu.ns.data.DataHub;
@@ -22,6 +23,9 @@ import io.github.ybshayu.ns.data.WeatherCities;
 import io.github.ybshayu.ns.diag.FlightLog;
 import io.github.ybshayu.ns.ui.Palette;
 import io.github.ybshayu.ns.ui.Ui;
+import io.github.ybshayu.ns.ui.minim.Car3D;
+import io.github.ybshayu.ns.ui.minim.Car3DHost;
+import io.github.ybshayu.ns.ui.minim.Car3DView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -29,7 +33,7 @@ import java.io.InputStream;
 /**
  * 设置页（规范 §9）。
  *
- * 左栏：桌面开关 / 天气 / 飞行日志 / 原车系统设置入口。
+ * 左栏：桌面开关 / 车模 / 天气 / 飞行日志 / 原车系统设置入口。
  * 右栏：颜色自定义——10 个槽位 × 27 色板，默认全 0 即规范原样。
  */
 public class SettingsPage extends Page {
@@ -146,6 +150,7 @@ public class SettingsPage extends Page {
         /* v1.0.2 第 6 项：锁定当前主页。开启后左右滑动不再切换主页；
          * 副文字实时显示当前主页样式，用户仍可从设置里的入口主动更换。 */
         c1.addView(lockRow(c), Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        c1.addView(carRow(c), Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         c1.addView(link(c, "场景助手", "上车欢迎 · 下班回家…", 1));
         c1.addView(link(c, "壁纸", "昼夜双槽 · U 盘导入", 2));
         c1.addView(weatherRow(c));
@@ -413,19 +418,7 @@ public class SettingsPage extends Page {
     private View swatch(Context c, final int which, final int idx, int cur) {
         int color = SWATCHES[idx];
         boolean active = (cur == 0 && idx == 0) || (cur != 0 && color == cur);
-
-        View dot = new View(c);
-        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
-        d.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        if (idx == 0) {
-            d.setColor(0x33888888);
-            d.setStroke(active ? 4 : 2, 0xFF888888);
-        } else {
-            d.setColor(color);
-            d.setStroke(active ? 4 : 1, active ? 0xFFFF9F43 : 0x66000000);
-        }
-        dot.setBackground(d);
-        dot.setOnClickListener(new OnClickListener() {
+        return swatchDot(c, color, idx == 0, active, new OnClickListener() {
             public void onClick(View v) {
                 if (prefs == null) return;
                 int[] colors = prefs.getUserColors();
@@ -439,7 +432,28 @@ public class SettingsPage extends Page {
                 }
             }
         });
+    }
+
+    /** 色块小圆点：选中的那格描一圈橙色粗边。「默认」格是半透明的灰圆，不对应某一种颜色。 */
+    private View swatchDot(Context c, int color, boolean isDefault, boolean active, OnClickListener l) {
+        View dot = new View(c);
+        dot.setBackground(swatchBg(color, isDefault, active));
+        dot.setOnClickListener(l);
         return dot;
+    }
+
+    /** {@link #swatchDot} 的底。单独拿出来，是为了选中态变了不用重建圆点、换个底就行。 */
+    private static android.graphics.drawable.Drawable swatchBg(int color, boolean isDefault, boolean active) {
+        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+        d.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        if (isDefault) {
+            d.setColor(0x33888888);
+            d.setStroke(active ? 4 : 2, 0xFF888888);
+        } else {
+            d.setColor(color);
+            d.setStroke(active ? 4 : 1, active ? 0xFFFF9F43 : 0x66000000);
+        }
+        return d;
     }
 
     private static String slotName(int which) {
@@ -521,6 +535,427 @@ public class SettingsPage extends Page {
             lockDesc.setText("当前：" + (homePageIndex == 0 ? "卡片式"
                     : homePageIndex == 1 ? "信息式" : "极简模式"));
         }
+    }
+
+    /* ---------- 车模：极简导航卡上的那辆车（车漆 / 车牌 / 牌面颜色） ---------- */
+
+    /** 编辑浮层里色块和键盘的格子大小（设计像素）。 */
+    private static final int CAR_SW = 44, CAR_KEY_H = 40;
+    /** 牌面底色 / 文字色的备选。底色第 0 格是「出厂」（蓝牌，8 位新能源绿牌），不存值。 */
+    private static final int[] PLATE_BACKS = {
+            0, 0xFF2A5FC0, 0xFF2FA85A, 0xFFFFD400, 0xFFFFFFFF, 0xFF17191D, 0xFFC8102E};
+    private static final int[] PLATE_FRONTS = {
+            0xFFFFFFFF, 0xFF17191D, 0xFF2A5FC0, 0xFF2FA85A, 0xFFFFD400, 0xFFC8102E};
+    private static final String HEX_KEYS = "0123456789ABCDEF";
+
+    private TextView carDesc;
+    /** 车模编辑浮层。打开时建、关掉就移除，原因同更新记录（见 {@link #showChangelog}）。 */
+    private FrameLayout carOverlay;
+    /* 下面这些浮层关掉时都是 null。预览和主页卡片上的车是同一种视图（Car3DHost，里面是 36 帧看车）。 */
+    private Car3DHost carPreview;
+    private View carHexDot;
+    private TextView carHex;
+    private TextView carPlateText;
+    private LinearLayout carKeys;
+    private final View[] carPaintDots = new View[Car3D.PAINTS.length];
+    private final View[] carBackDots = new View[PLATE_BACKS.length];
+    private final View[] carFrontDots = new View[PLATE_FRONTS.length];
+    private final SeekBar[] carRgb = new SeekBar[3];
+    private final TextView[] carRgbVal = new TextView[3];
+    /** HEX 输入框里已经敲进去、还没凑满 6 位的那些位。 */
+    private String carHexBuf = "";
+    /** 正在把当前车色刷到滑杆上：这期间滑杆的回调不算用户操作。 */
+    private boolean carRgbSync;
+
+    /** 「车模」行：副文字是当前车牌，点开编辑浮层。 */
+    private View carRow(Context c) {
+        LinearLayout r = Ui.row(c);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(2, 11, 2, 11);
+        r.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                showCarEditor();
+            }
+        });
+        LinearLayout texts = Ui.col(c);
+        texts.addView(Ui.text(c, "车模", 14, Palette.TX, false));
+        carDesc = Ui.text(c, "", 11, Palette.TX, false);
+        carDesc.setAlpha(0.4f);
+        texts.addView(carDesc, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 2, 0, 0));
+        r.addView(texts, Ui.lp(0, LayoutParams.WRAP_CONTENT, 1f));
+        TextView arrow = Ui.text(c, "›", 18, Palette.TX, false);
+        arrow.setAlpha(0.35f);
+        r.addView(arrow);
+
+        FrameLayout box = Ui.frame(c);
+        box.addView(r, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        View line = new View(c);
+        line.setBackgroundColor(0x12FFFFFF);
+        box.addView(line, Ui.flpm(LayoutParams.MATCH_PARENT, 1, Gravity.BOTTOM, 0, 0, 0, 0));
+        return box;
+    }
+
+    private void refreshCarRow() {
+        if (carDesc == null || prefs == null) return;
+        String plate = prefs.getCarPlate();
+        carDesc.setText(plate.length() == 0 ? "极简导航卡上的车 · 未上牌"
+                : "极简导航卡上的车 · " + Car3D.display(plate));
+    }
+
+    /**
+     * 「车模」编辑浮层，三栏：左边可拖动的大预览，中间车漆（6 个预设 + 自定义颜色的 HEX 键盘 / RGB 滑杆），
+     * 右边车牌（应用内键盘 + 牌面底色 / 文字色）。
+     *
+     * <p>不用系统输入法：仓库里没有文本输入的先例，车机 ROM 上系统弹窗又会渲染成黑块。
+     * 车牌键盘和 HEX 键盘都是应用内的键。车牌先选省份，再按字母数字，最多 8 位（满 8 位默认画绿牌）。
+     * 改了立即落盘；预览和主页那辆车（{@link Car3DHost}）自己监听 Prefs，跟着变。
+     */
+    public void showCarEditor() {
+        if (prefs == null) return;
+        dismissCarEditor();
+        Context c = getContext();
+        FrameLayout scrim = Ui.frame(c);
+        scrim.setBackgroundColor(0xFA05070A);
+        scrim.setClickable(true);
+
+        LinearLayout col = Ui.col(c);
+        col.setPadding(36, 24, 36, 24);
+        scrim.addView(col, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        LinearLayout head = Ui.row(c);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(Ui.text(c, "车模", 20, Palette.TX, true));
+        TextView hint = Ui.text(c, "改了立即保存 · 主页卡片上按住拖也能转", 12, Palette.TX, false);
+        hint.setAlpha(0.55f);
+        head.addView(hint, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 12, 0, 0, 0));
+        head.addView(Ui.spacer(c));
+        TextView close = Ui.text(c, "关闭", 14, Palette.TX, false);
+        close.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x28FFFFFF));
+        close.setPadding(18, 10, 18, 10);
+        close.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                dismissCarEditor();
+            }
+        });
+        head.addView(close);
+        col.addView(head, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        LinearLayout row = Ui.row(c);
+        col.addView(row, Ui.lpm(LayoutParams.MATCH_PARENT, 0, 1f, 0, 16, 0, 0));
+
+        /* 左：大预览。它的角度、车漆、车牌就是主页卡片上的那个 */
+        carPreview = new Car3DHost(c, prefs);
+        LinearLayout left = Ui.col(c);
+        left.addView(carPreview, Ui.lp(LayoutParams.MATCH_PARENT, 0, 1f));
+        TextView tip = Ui.text(c, "按住左右拖动转车，双指缩放，松手记住角度", 12, Palette.TX, false);
+        tip.setAlpha(0.45f);
+        left.addView(tip, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 12, 0, 0));
+        row.addView(left, Ui.lpm(0, LayoutParams.MATCH_PARENT, 1f, 0, 0, 24, 0));
+
+        /* 中：车漆 */
+        LinearLayout paint = Ui.col(c);
+        row.addView(paint, Ui.lpm(340, LayoutParams.MATCH_PARENT, 0, 0, 0, 0, 0));
+        paint.addView(Ui.text(c, "车身颜色", 16, Palette.TX, true));
+        LinearLayout presets = Ui.row(c);
+        for (int i = 0; i < Car3D.PAINTS.length; i++) {
+            final int idx = i;
+            carPaintDots[i] = swatchDot(c, Car3D.PAINTS[i], false, false, new OnClickListener() {
+                public void onClick(View v) {
+                    carHexBuf = "";
+                    prefs.setCarColor(Car3D.PAINTS[idx]);
+                    refreshCarPaint();
+                }
+            });
+            presets.addView(carPaintDots[i], Ui.lpm(CAR_SW, CAR_SW, 0, i == 0 ? 0 : 8, 0, 0, 0));
+        }
+        paint.addView(presets, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 10, 0, 0));
+        paint.addView(Ui.text(c, "自定义颜色", 14, Palette.TX, true),
+                Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 18, 0, 0));
+
+        /* HEX 输入框：左边是当前车色的小圆点，右边是色值。敲到一半时显示已经敲进去的那几位 */
+        LinearLayout hexBox = Ui.row(c);
+        hexBox.setGravity(Gravity.CENTER_VERTICAL);
+        hexBox.setBackground(Ui.glass(12f, Palette.CHIP_BG, Palette.CHIP_BD));
+        carHexDot = new View(c);
+        hexBox.addView(carHexDot, Ui.lpm(26, 26, 0, 10, 0, 0, 0));
+        carHex = Ui.text(c, "", 22, Palette.TX, true);
+        hexBox.addView(carHex, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 10, 0, 0, 0));
+        paint.addView(hexBox, Ui.lpm(LayoutParams.MATCH_PARENT, 46, 0, 0, 8, 0, 0));
+
+        /* HEX 键盘：0-9 A-F、「退格」「清空」，敲满 6 位才算一个颜色 */
+        LinearLayout hexKeys = Ui.col(c);
+        String[] hexLabels = new String[18];
+        OnClickListener[] hexActs = new OnClickListener[18];
+        for (int i = 0; i < 16; i++) {
+            hexLabels[i] = HEX_KEYS.substring(i, i + 1);
+            hexActs[i] = hexKey(hexLabels[i]);
+        }
+        hexLabels[16] = "退格";
+        hexActs[16] = hexEdit(false);
+        hexLabels[17] = "清空";
+        hexActs[17] = hexEdit(true);
+        keyboard(c, hexKeys, hexLabels, hexActs);
+        paint.addView(hexKeys, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 8, 0, 0));
+
+        /* RGB 滑杆 */
+        for (int i = 0; i < 3; i++) {
+            LinearLayout line = Ui.row(c);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.addView(Ui.text(c, "RGB".substring(i, i + 1), 13, Palette.TX, true), Ui.lp(18, LayoutParams.WRAP_CONTENT));
+            carRgb[i] = slider(c, i);
+            line.addView(carRgb[i], Ui.lpm(0, 14, 1f, 0, 0, 8, 0));
+            carRgbVal[i] = Ui.text(c, "0", 12, Palette.TX, false);
+            carRgbVal[i].setGravity(Gravity.RIGHT);
+            line.addView(carRgbVal[i], Ui.lpm(30, LayoutParams.WRAP_CONTENT, 0, 0, 0, 0, 0));
+            paint.addView(line, Ui.lpm(LayoutParams.MATCH_PARENT, 28, 0, 0, i == 0 ? 14 : 2, 0, 0));
+        }
+
+        /* 右：车牌 + 牌面颜色 */
+        LinearLayout plate = Ui.col(c);
+        row.addView(plate, Ui.lpm(400, LayoutParams.MATCH_PARENT, 0, 0, 0, 0, 0));
+        plate.addView(Ui.text(c, "车牌", 16, Palette.TX, true));
+        carPlateText = Ui.text(c, "", 40, 0xFFFFFFFF, true);
+        carPlateText.setGravity(Gravity.CENTER);
+        plate.addView(carPlateText, Ui.lpm(LayoutParams.MATCH_PARENT, 84, 0, 0, 8, 0, 0));
+        carKeys = Ui.col(c);
+        plate.addView(carKeys, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 8, 0, 0));
+        plate.addView(Ui.text(c, "牌面颜色", 14, Palette.TX, true),
+                Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 14, 0, 0));
+        plate.addView(colorLine(c, "底色", PLATE_BACKS.length, carBackDots, true),
+                Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 8, 0, 0));
+        plate.addView(colorLine(c, "文字", PLATE_FRONTS.length, carFrontDots, false),
+                Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 8, 0, 0));
+
+        refreshCarEditor();
+
+        ViewGroup root = (host != null && host.overlayHost() != null) ? host.overlayHost() : this;
+        root.addView(scrim, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        scrim.bringToFront();       // 压在顶栏 / Dock 之上
+        carOverlay = scrim;
+    }
+
+    /** 「底色」/「文字」一行：名字 + 一排色块。dots[0..n) 由这里填好。 */
+    private LinearLayout colorLine(Context c, String name, int n, final View[] dots, final boolean back) {
+        LinearLayout line = Ui.row(c);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = Ui.text(c, name, 12, Palette.TX, false);
+        t.setAlpha(0.6f);
+        line.addView(t, Ui.lpm(44, LayoutParams.WRAP_CONTENT, 0, 0, 0, 0, 0));
+        for (int i = 0; i < n; i++) {
+            final int idx = i;
+            dots[i] = swatchDot(c, back ? PLATE_BACKS[i] : PLATE_FRONTS[i], back && i == 0, false,
+                    new OnClickListener() {
+                        public void onClick(View v) {
+                            if (back) {
+                                prefs.setCarPlateBg(idx == 0 ? "" : Car3D.hex(PLATE_BACKS[idx]));   // 第 0 格 = 出厂
+                            } else {
+                                prefs.setCarPlateFg(Car3D.hex(PLATE_FRONTS[idx]));
+                            }
+                            refreshCarPlate();
+                        }
+                    });
+            line.addView(dots[i], Ui.lpm(36, 36, 0, i == 0 ? 0 : 8, 0, 0, 0));
+        }
+        return line;
+    }
+
+    /** 浮层里的车牌、键盘、车漆、滑杆，以及左栏那一行的副文字，全按 Prefs 重画。 */
+    private void refreshCarEditor() {
+        refreshCarRow();
+        refreshCarPaint();
+        refreshCarPlate();
+    }
+
+    /** 车漆这半边按 Prefs 重画：预设的选中态、HEX 框、三个滑杆。 */
+    private void refreshCarPaint() {
+        if (carHex == null) return;
+        int cur = prefs.getCarColor();
+        for (int i = 0; i < carPaintDots.length; i++) {
+            carPaintDots[i].setBackground(swatchBg(Car3D.PAINTS[i], false, Car3D.PAINTS[i] == cur));
+        }
+        carHexDot.setBackground(Ui.oval(cur, 0x66000000));
+        carHex.setText(carHexBuf.length() > 0 ? "#" + (carHexBuf + "······").substring(0, 6)
+                : Car3D.hex(cur).toUpperCase(java.util.Locale.US));
+
+        carRgbSync = true;
+        for (int i = 0; i < 3; i++) {      // carRgb[0..2] 是 R / G / B
+            int v = (cur >> ((2 - i) * 8)) & 255;
+            carRgb[i].setProgress(v);
+            carRgbVal[i].setText(String.valueOf(v));
+        }
+        carRgbSync = false;
+    }
+
+    /** 敲一位十六进制。满 6 位落成一个车漆色；上一次敲满的还留在框里时，这一下算新的一组。 */
+    private OnClickListener hexKey(final String digit) {
+        return new OnClickListener() {
+            public void onClick(View v) {
+                if (carHexBuf.length() >= 6) carHexBuf = "";
+                carHexBuf += digit;
+                if (carHexBuf.length() == 6) prefs.setCarColor(Car3D.parseHex(carHexBuf, prefs.getCarColor()));
+                refreshCarPaint();
+            }
+        };
+    }
+
+    /** HEX 键盘上的「退格」（clear = false）/「清空」（clear = true）。 */
+    private OnClickListener hexEdit(final boolean clear) {
+        return new OnClickListener() {
+            public void onClick(View v) {
+                carHexBuf = clear ? "" : carHexBuf.substring(0, Math.max(0, carHexBuf.length() - 1));
+                refreshCarPaint();
+            }
+        };
+    }
+
+    /** 按完车牌键盘上的一个键之后的车牌。 */
+    private OnClickListener plateKey(final String next) {
+        return new OnClickListener() {
+            public void onClick(View v) {
+                prefs.setCarPlate(next);
+                refreshCarPlate();
+            }
+        };
+    }
+
+    /** 车牌那半边按 Prefs 重画：大字（底色文字色就是真实的牌面颜色）、键盘、牌面色块的选中态。 */
+    private void refreshCarPlate() {
+        if (carPlateText == null) return;
+        Context c = getContext();
+        final String plate = prefs.getCarPlate();
+        String bgPref = prefs.getCarPlateBg(), fgPref = prefs.getCarPlateFg();
+        boolean province = Car3D.pickingProvince(plate);
+        int bg = Car3D.parseHex(bgPref, 0), fg = Car3D.parseHex(fgPref, 0);
+        if (bg == 0) bg = Car3D.isNewEnergy(plate) ? Car3D.PLATE_GREEN : Car3D.PLATE_BLUE;
+        if (fg == 0) fg = Car3D.PLATE_WHITE;
+
+        carPlateText.setText(plate.length() == 0 ? "先选省份" : Car3D.display(plate));
+        carPlateText.setTextColor(province ? Palette.TX2 : fg);
+        carPlateText.setBackground(Ui.glass(12f, province ? 0x14FFFFFF : bg, province ? 0 : fg));
+
+        for (int i = 0; i < PLATE_BACKS.length; i++) {
+            boolean on = i == 0 ? bgPref.length() == 0 : bgPref.equals(Car3D.hex(PLATE_BACKS[i]));
+            carBackDots[i].setBackground(swatchBg(PLATE_BACKS[i], i == 0, on));
+        }
+        for (int i = 0; i < PLATE_FRONTS.length; i++) {
+            /* 没存过文字色 = 出厂的白字 */
+            boolean on = fgPref.length() == 0 ? PLATE_FRONTS[i] == Car3D.PLATE_WHITE
+                    : fgPref.equals(Car3D.hex(PLATE_FRONTS[i]));
+            carFrontDots[i].setBackground(swatchBg(PLATE_FRONTS[i], false, on));
+        }
+
+        /* 键盘：还没选省份时是 31 个省份，之后是字母和数字，都加「清空」，后者再加「退格」 */
+        String keys = province ? Car3D.provinces() : Car3D.letters() + "0123456789";
+        int n = keys.length() + (province ? 1 : 2);
+        String[] labels = new String[n];
+        OnClickListener[] acts = new OnClickListener[n];
+        for (int i = 0; i < n; i++) {
+            final String next;
+            if (i < keys.length()) {
+                /* 按了这个键之后的车牌；null = 这一位不让填这个字符（第 2 位只能是字母、已经满了） */
+                labels[i] = keys.substring(i, i + 1);
+                next = Car3D.append(plate, labels[i]);
+            } else if (i == keys.length()) {
+                labels[i] = "清空";
+                next = "";
+            } else {
+                labels[i] = "退格";
+                next = Car3D.deleteLast(plate);
+            }
+            acts[i] = next == null ? null : plateKey(next);
+        }
+        carKeys.removeAllViews();
+        keyboard(c, carKeys, labels, acts);
+    }
+
+    /**
+     * RGB 滑杆：细轨道 + 白色圆钮。拖动期间置 {@link Car3DView} 的「正在拖车」标志 ——
+     * 否则 HomeActivity 会把横拖滑杆当成翻页手势。
+     */
+    private SeekBar slider(Context c, final int which) {
+        final int pad = 4;
+        android.graphics.drawable.Drawable track = new android.graphics.drawable.InsetDrawable(
+                Ui.glass(3f, 0x26FFFFFF, 0), 0, pad, 0, pad);
+        android.graphics.drawable.Drawable fill = new android.graphics.drawable.InsetDrawable(
+                new android.graphics.drawable.ClipDrawable(Ui.glass(3f, Palette.ACC, 0),
+                        Gravity.LEFT, android.graphics.drawable.ClipDrawable.HORIZONTAL), 0, pad, 0, pad);
+        android.graphics.drawable.LayerDrawable layers = new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{track, fill});
+        layers.setId(0, android.R.id.background);
+        layers.setId(1, android.R.id.progress);
+
+        SeekBar s = new SeekBar(c);
+        s.setMax(255);
+        s.setProgressDrawable(layers);
+        android.graphics.drawable.GradientDrawable thumb = Ui.oval(0xFFFFFFFF, 0);
+        thumb.setSize(14, 14);
+        s.setThumb(thumb);
+        s.setThumbOffset(0);
+        s.setPadding(7, 0, 7, 0);
+        s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                carRgbVal[which].setText(String.valueOf(progress));
+                if (!fromUser || carRgbSync) return;
+                carHexBuf = "";
+                prefs.setCarColor(0xFF000000 | (carRgb[0].getProgress() << 16)
+                        | (carRgb[1].getProgress() << 8) | carRgb[2].getProgress());
+                refreshCarPaint();           // 色值框、预设的选中态跟着滑杆走（滑杆自己的回调不算用户操作，见 carRgbSync）
+            }
+
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                Car3DView.setDragging(true);
+            }
+
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                Car3DView.setDragging(false);
+            }
+        });
+        return s;
+    }
+
+    /**
+     * 一块 6 列的键盘。第 i 个键的键面是 labels[i]，点了跑 acts[i]；
+     * acts[i] 是 null 表示这个键此刻按不了，显示成灰的。
+     */
+    private static void keyboard(Context c, LinearLayout into, String[] labels, OnClickListener[] acts) {
+        final int cols = 6;
+        for (int i = 0; i < labels.length; i += cols) {
+            LinearLayout line = Ui.row(c);
+            for (int j = 0; j < cols; j++) {
+                int idx = i + j;
+                if (idx >= labels.length) {
+                    line.addView(Ui.spacer(c), Ui.lpm(0, CAR_KEY_H, 1f, j == 0 ? 0 : 8, 0, 0, 0));
+                    continue;
+                }
+                View k = key(c, labels[idx], acts[idx]);
+                if (acts[idx] == null) k.setAlpha(0.25f);
+                line.addView(k, Ui.lpm(0, CAR_KEY_H, 1f, j == 0 ? 0 : 8, 0, 0, 0));
+            }
+            into.addView(line, Ui.lpm(LayoutParams.MATCH_PARENT, CAR_KEY_H, 0, 0, i == 0 ? 0 : 8, 0, 0));
+        }
+    }
+
+    /** 键盘上的一个键：单个字符 20 号粗体，两个字的（清空 / 退格）14 号。 */
+    private static TextView key(Context c, String label, OnClickListener l) {
+        TextView t = Ui.text(c, label, label.length() > 1 ? 14 : 20, Palette.TX, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(Ui.glass(12f, Palette.CHIP_BG, Palette.CHIP_BD));
+        t.setOnClickListener(l);
+        return t;
+    }
+
+    /** 关掉并移除「车模」浮层：预览里的 WebView 就地释放。主页那辆车自己监听 Prefs，不用再通知。 */
+    private void dismissCarEditor() {
+        if (carOverlay == null) return;
+        ViewParent pr = carOverlay.getParent();
+        if (pr instanceof ViewGroup) ((ViewGroup) pr).removeView(carOverlay);
+        carOverlay = null;
+        if (carPreview != null) carPreview.destroy();
+        carPreview = null;
+        carHex = null;
+        carPlateText = null;
+        carKeys = null;
+        carHexBuf = "";
     }
 
     private void apply(int which, boolean on) {
@@ -1064,9 +1499,10 @@ public class SettingsPage extends Page {
         return box;
     }
 
-    /** 离开页面时收起浮层（城市选择 / 网络诊断）。 */
+    /** 离开页面时收起浮层（城市选择 / 网络诊断 / 车模编辑）。 */
     public void dismissOverlays() {
         dismissChangelog();
+        dismissCarEditor();
         if (cityOverlay != null) cityOverlay.setVisibility(GONE);
         if (diagOverlay != null) {
             ViewGroup p = (ViewGroup) diagOverlay.getParent();
@@ -1087,5 +1523,6 @@ public class SettingsPage extends Page {
         setToggleState(switches[3], p.getHomeLock());
         refreshSwatches();
         refreshCityChips();
+        refreshCarRow();
     }
 }

@@ -1,0 +1,21 @@
+/* car360 页面的样式。页面是透明的，除了 canvas 和一枚只在桌面浏览器里出现的复位按钮，没有别的东西。 */
+html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: transparent;
+    /* 拖的时候不选中文本、不弹系统的长按菜单、轻点不闪高亮 */
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+}
+#stage {
+    position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+    display: block;
+    touch-action: none;                /* 新内核认；Chromium 33 不认，靠 gesture.js 里的 preventDefault */
+}
+#reset {
+    position: absolute; right: 8px; bottom: 8px; display: none;
+    padding: 4px 12px; border-radius: 12px; cursor: pointer;
+    font: 12px/18px sans-serif; color: #fff;
+    background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 255, 255, 0.25);
+}
+#reset.on { display: block; }

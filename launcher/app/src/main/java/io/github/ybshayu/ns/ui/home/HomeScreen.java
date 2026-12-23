@@ -57,6 +57,8 @@ public class HomeScreen extends FrameLayout {
         void onWeatherRefresh();
         /** 极简导航卡的 X：结束高德导航（发 10010）。 */
         void onExitNav();
+        /** 极简导航卡车模位的「车色」芯片：打开车模编辑浮层。 */
+        void onOpenCarEditor();
         /** 双页切换完成（0 卡片式 / 1 信息页式），供 Activity 记 prefs。 */
         void onPageChanged(int index);
     }
@@ -221,6 +223,9 @@ public class HomeScreen extends FrameLayout {
             }
             public void onExitNav() {
                 l.onExitNav();
+            }
+            public void onOpenCarEditor() {
+                l.onOpenCarEditor();
             }
             /** 极简卡里的品牌点击：同样走昼夜切换。 */
             public void onBrandClick() {
