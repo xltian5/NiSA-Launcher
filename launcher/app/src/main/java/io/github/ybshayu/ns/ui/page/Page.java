@@ -36,6 +36,12 @@ public abstract class Page extends FrameLayout {
          * 挂到 stage 根层后，浮层在顶栏/ Dock 之上，切页也不受影响（切页时主动移除）。
          */
         android.view.ViewGroup overlayHost();
+
+        /**
+         * 极简导航卡上的车模位（没有就是 null）。「车模」浮层的大预览借它那块已经加载好的看车页来显示，
+         * 不用自己再加载一遍 36 帧（见 {@code Car3DHost.adoptFrom}）。
+         */
+        io.github.ybshayu.ns.ui.minim.Car3DHost carHost();
     }
 
     /** 底部留给常驻 Dock 的空间（Dock 高 72 + 离底 16）。 */

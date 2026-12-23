@@ -1,13 +1,18 @@
 <!DOCTYPE html>
 <!-- car360/index.html —— 36 帧看车页（Android 4.4.3 的 WebView / Chromium 33 兼容，只用 ES5）。
-     原生层（Car360Web）把这份 HTML 读出来，在 <head> 后面插一行 window.__CAR360_START__ = "#c=…&p=…"（启动参数，
-     格式见 storage.js），用 loadDataWithBaseURL 装进来；其余资源照相对路径从 assets/car360/ 取。
+     原生层（Car360Web）读出这份 HTML，把 head 里 window.__CAR360_START__ 那一行的空值换成启动参数
+     （格式见 storage.js，替换见 Car3D.injectStart），用 loadDataWithBaseURL 装进来；
+     其余资源照相对路径从 assets/car360/ 取。
      页面本身只画一辆车和一行提示（加载进度、「左右拖动」、出错说明都画在 canvas 上）；
      复位、车色按钮和编辑面板是 Java 原生画的，风格和车机其它部分一致。背景必须透明，透出卡片底色。
      页面从 config/frames.json 读帧图清单、images/ 读帧图和车身遮罩，所以不能直接双击用 file:// 打开，
      要起一个静态服务（tools/check_car360.js 会自己起）。 -->
 <html>
 <head>
+<!-- 启动参数的占位：原生层按这一行的原文找到它、换成真正的值（Car3D.START_MARK）。
+     这里不要写标签名，也不要在注释里重复这一行的原文：原生层是按文字找位置的。
+     桌面调试不经过原生层，直接把参数写在地址栏的 hash 里。 -->
+<script>window.__CAR360_START__="";</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <script>
@@ -38,9 +43,11 @@ window.onerror = function (msg, src, line) {
             ready: function () { if (bridge && bridge.onReady) bridge.onReady(); },
             fail: function (why) { if (bridge && bridge.onFail) bridge.onFail(String(why)); },
             warn: function (why) { if (bridge && bridge.onWarn) bridge.onWarn(String(why)); },
-            /* { frame, zoom, hit }：Java 把帧号和缩放落盘，下次进来还是这个角度；
+            /* { frame, zoom, ox, oy, hit }：Java 把帧号、缩放、偏移落盘，下次进来还是这个角度；
              * hit 是车在画面上的包围盒，Java 靠它判断「按没按到车」。 */
-            view: function (v) { if (bridge && bridge.onView) bridge.onView(JSON.stringify(v)); }
+            view: function (v) { if (bridge && bridge.onView) bridge.onView(JSON.stringify(v)); },
+            /* 快照：现在的画面（PNG）和当时的视角、车漆、车牌、昼夜，Java 下次启动先垫在车位上（见 Car360.API.shot）。 */
+            shot: function (meta, png) { if (bridge && bridge.onShot) bridge.onShot(meta, png); }
         });
     } catch (e) {
         if (bridge && bridge.onFail) bridge.onFail('页面起不来：' + e);

@@ -310,7 +310,8 @@ public final class Prefs {
     private static final String K_CAR_COLOR = "carColor", K_CAR_PLATE = "carPlate",
             K_CAR_YAW = "carYaw", K_CAR_PITCH = "carPitch",
             K_CAR_PLATE_BG = "carPlateBg", K_CAR_PLATE_FG = "carPlateFg",
-            K_CAR_FRAME = "carFrame", K_CAR_ZOOM = "carZoom", K_CAR3D_OFF = "car3dOff";
+            K_CAR_FRAME = "carFrame", K_CAR_ZOOM = "carZoom", K_CAR_PAN_X = "carPanX", K_CAR_PAN_Y = "carPanY",
+            K_CAR3D_OFF = "car3dOff";
 
     /** 车身色（ARGB）。默认原车色深蓝（车图里车就是这个颜色）。 */
     public int getCarColor() {
@@ -384,9 +385,19 @@ public final class Prefs {
         return sp.getFloat(K_CAR_ZOOM, 1f);
     }
 
-    /** 看车页每停一次写一次：停在第几帧、缩放倍率（1 ~ 3，页面那边的定义）。 */
-    public void setCarFrame(float frame, float zoom) {
-        sp.edit().putFloat(K_CAR_FRAME, frame).putFloat(K_CAR_ZOOM, zoom).apply();
+    /** 放大之后帧图拖到了哪儿（像素，相对居中的位置）。 */
+    public float getCarPanX() {
+        return sp.getFloat(K_CAR_PAN_X, 0f);
+    }
+
+    public float getCarPanY() {
+        return sp.getFloat(K_CAR_PAN_Y, 0f);
+    }
+
+    /** 看车页每停一次写一次：停在第几帧、缩放倍率（1 ~ 3，页面那边的定义）、帧图拖到了哪儿（像素）。 */
+    public void setCarFrame(float frame, float zoom, float panX, float panY) {
+        sp.edit().putFloat(K_CAR_FRAME, frame).putFloat(K_CAR_ZOOM, zoom)
+                .putFloat(K_CAR_PAN_X, panX).putFloat(K_CAR_PAN_Y, panY).apply();
     }
 
     /** 真机调试开关：关掉 36 帧看车只用低模。adb 传 extra 打开，见 HomeActivity。 */

@@ -209,6 +209,11 @@ public class MinimHome extends FrameLayout {
         if (navCard != null) navCard.carHost().show();
     }
 
+    /** 导航卡上的车模位（设置页「车模」浮层的大预览借它的看车页，见 {@link Car3DHost#adoptFrom}）。 */
+    public Car3DHost carHost() {
+        return navCard == null ? null : navCard.carHost();
+    }
+
     public void refreshHomeLock() {
         brand.setContentDescription(prefs.getHomeLock()
                 ? "NiSA，主页已锁定。单击切换昼夜，长按解锁主页"

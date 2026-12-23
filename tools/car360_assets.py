@@ -9,7 +9,7 @@
     python -I -X utf8 tools/car360_assets.py selftest
 
   import  自然排序、查齐 36 张、等比缩到不超过 --max-width 宽，存成 images/frame_001.<ext> …，接着自动 scan
-  scan    缺失 / 重复 / 损坏 / 尺寸不一致 / 方向连不连续；估原车色；写 config/frames.json；出拼图 _scratch/car360-scan.png
+  scan    缺失 / 重复 / 损坏 / 尺寸不一致 / 方向连不连续；估原车色；写 config/frames.json（含车的包围盒 bounds：页面直接用，不再逐帧读像素现算）；出拼图 _scratch/car360-scan.png
   masks   按原车色自动分割车身漆面，出 images/masks/frame_001_mask.png …；出复查叠图 _scratch/car360-masks.png
   check   清点素材，缺什么列什么（有缺时退出码 1）
 车图是外面来的文件：一律带 -I 跑（不从当前目录加载任何模块），目录当参数传。
@@ -133,12 +133,36 @@ def frame_files(assets, cfg):
     return [str(f) for f in files]
 
 
-def write_config(assets, files, spin, start, paint, sensitivity=18):
+def write_config(assets, files, spin, start, paint, sensitivity=18, bounds=None):
     os.makedirs(os.path.dirname(config_path(assets)), exist_ok=True)
-    cfg = {'count': N, 'spin': spin, 'start': start, 'paint': paint or '', 'sensitivity': sensitivity, 'files': files}
+    cfg = {'count': N, 'spin': spin, 'start': start, 'paint': paint or '', 'sensitivity': sensitivity}
+    if bounds:
+        cfg['bounds'] = bounds
+    cfg['files'] = files
     with open(config_path(assets), 'w', encoding='utf-8') as f:
         json.dump(cfg, f, ensure_ascii=False, indent=1)
     return cfg
+
+
+def frame_bounds(frames):
+    """车的包围盒 [x0, y0, x1, y1]（占帧图宽高的比例）：36 帧里不透明像素（alpha > 16）的并集，再向外放两格 ——
+    「两格」是 256 宽缩图上两格折算回原图的像素。以前由页面自己算（analyze()：36 帧逐帧解码读像素），
+    车机上要好几秒才放开手势；写进清单后页面直接用，不再算。
+    有不透明的帧（白底 JPG）时整张图都算车；一张不透明像素都没有也返回整张。"""
+    x0 = y0 = 1 << 30
+    x1 = y1 = -1
+    for im in frames:
+        b = im.convert('RGBA').getchannel('A').point(thr(17)).getbbox()     # 不含右 / 下边
+        if b:
+            x0, y0, x1, y1 = min(x0, b[0]), min(y0, b[1]), max(x1, b[2] - 1), max(y1, b[3] - 1)
+    w, h = frames[0].size
+    if x1 < 0:
+        return [0, 0, 1, 1]
+    aw = min(w, 256)
+    ah = max(1, int(round(h * aw / float(w))))
+    px, py = 2.0 * w / aw, 2.0 * h / ah
+    return [round(max(0.0, x0 - px) / w, 5), round(max(0.0, y0 - py) / h, 5),
+            round(min(float(w), x1 + 1 + px) / w, 5), round(min(float(h), y1 + 1 + py) / h, 5)]
 
 
 def mask_files(assets, files):
@@ -343,13 +367,14 @@ def cmd_scan(a):
             paint = tohex(guess)
             print('原车色估为 %s（按%s；估得不准用 --paint rrggbb 改）' % (paint, '车身遮罩盖住的像素' if have_masks else '帧图里有彩度的像素'))
     cfg = write_config(a.dir, files, a.spin if a.spin is not None else old.get('spin', 1),
-                       a.start if a.start is not None else old.get('start', 0), paint)
+                       a.start if a.start is not None else old.get('start', 0), paint, bounds=frame_bounds(frames))
     if paint:
         j = java_paint()
         if j and j.lower() != paint.lower():
             print('！清单里的原车色 %s 和 Car3D.DEFAULT_BODY（%s）对不上：选「深蓝」预设也会进改色流程。把 Car3D.java 里的 DEFAULT_BODY 和 PAINTS[0] 改成 %s。' % (paint, j, paint))
     p = sheet([tile(im, i) for i, im in enumerate(frames)], os.path.join(a.scratch, 'car360-scan.png'))
-    print('  清单：%s（spin=%s  start=%s  paint=%s）' % (rel(config_path(a.dir)), cfg['spin'], cfg['start'], cfg['paint'] or '未定'))
+    print('  清单：%s（spin=%s  start=%s  paint=%s  bounds=%s）' % (rel(config_path(a.dir)), cfg['spin'], cfg['start'],
+                                                             cfg['paint'] or '未定', cfg['bounds']))
     print('  拼图：%s —— 看一遍：是不是按顺序转了一圈；哪一帧当默认角度最好（--start 帧号）' % rel(p))
     if problems:
         sys.exit(1)
@@ -477,8 +502,13 @@ def cmd_check(a):
         print(('√ ' if ok else '× ') + name + '：' + detail + ('' if ok else '   ← ' + fix))
         return not ok
 
-    bad = line(listed, '清单 config/frames.json', '有，%d 项，原车色 %s' % (len(files), old.get('paint') or '未定') if listed else '缺',
-               'python -I -X utf8 tools/car360_assets.py scan')
+    bounds = old.get('bounds')
+    has_bounds = isinstance(bounds, list) and len(bounds) == 4
+    detail = '有，%d 项，原车色 %s' % (len(files), old.get('paint') or '未定')
+    if listed and not has_bounds:
+        detail += '，缺车的包围盒 bounds'
+    bad = line(listed and has_bounds, '清单 config/frames.json', detail if listed else '缺',
+               'python -I -X utf8 tools/car360_assets.py scan' + ('' if has_bounds else '（清单里没有 bounds：页面每次加载都要把 36 帧逐帧读像素现算，车机上要好几秒）'))
     detail = '%d / 36' % good
     if absent:
         detail += '，缺：%s' % brief(absent)
@@ -568,6 +598,15 @@ def cmd_selftest(a):
     expect('36 张齐全' in text, 'scan：这套假车图没有问题')
     expect(paint and paint[2] > paint[0] + 40, 'scan：估出原车色，而且是蓝的  %s' % tohex(paint or (0, 0, 0)))
     expect(os.path.exists(os.path.join(tmp, 'car360-scan.png')), 'scan：出了拼图')
+    expect(cfg.get('bounds') == [0, 0, 1, 1], 'scan：把车的包围盒写进清单（有白底不透明的 JPG 帧 -> 整张图都算车）  %s' % cfg.get('bounds'))
+    tb = frame_bounds([draw_car(i)[0] for i in range(N)])
+    expect(tb[0] < 0.1 and 0.9 < tb[2] < 0.97 and tb[1] < 0.2 and 0.85 < tb[3] < 0.95,
+           'frame_bounds：透明底的帧图取 36 帧不透明像素的并集、向外放两格  %s' % tb)
+    write_config(assets, cfg['files'], cfg['spin'], cfg['start'], cfg.get('paint'))     # 旧版工具写的清单：没有 bounds
+    code, text = call('check', '--dir', assets, '--scratch', tmp)
+    expect(code == 1 and '缺车的包围盒 bounds' in text, 'check：清单里没有车的包围盒 bounds 要报出来')
+    call('scan', '--dir', assets, '--scratch', tmp)
+    expect(read_config(assets).get('bounds') == [0, 0, 1, 1], 'check 之后照提示跑 scan：bounds 补回清单')
 
     # 数量不对、坏图
     code, text = call('import', os.path.join(tmp, 'nowhere'), '--dir', assets, '--scratch', tmp)

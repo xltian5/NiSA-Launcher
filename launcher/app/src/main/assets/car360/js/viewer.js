@@ -31,12 +31,14 @@
         pos: 0, zoom: 1, ox: 0, oy: 0,
         vel: 0, target: null, anim: null, drag: false, init: null,
         color: '', plate: { text: '', bg: '', fg: '' }, night: false,
+        quiet: false,          // 加载期间不画进度：原生层在车位上垫着上次的快照（见 API.shot）
         ready: false, failed: false, paused: false, disposed: false,
         loaded: 0, hint: true,
         notice: '', noticeUntil: 0, noticeTimer: 0, failTimer: 0,
         raf: 0, lastT: 0, draws: 0, w: 0, h: 0, dpr: 1
     };
     var canvas = null, ctx = null, cb = null, gesture = null, sig = null;
+    var preset = false;       // 清单里带了车的包围盒（bounds）：帧图到齐之后不用再逐帧读像素现算
 
     /* ================= 小工具 ================= */
 
@@ -123,6 +125,13 @@
         return [c01((r.x + r.w * b[0]) / S.w), c01((r.y + r.h * b[1]) / S.h), c01((r.x + r.w * b[2]) / S.w), c01((r.y + r.h * b[3]) / S.h)];
     }
 
+    /** 回报给原生层的包围盒（占画面宽高的比例，四位小数）。 */
+    function reportedHit() {
+        var h = hitBox(), i;
+        for (i = 0; i < 4; i++) h[i] = round(h[i], 4);
+        return h;
+    }
+
     /* ================= 动起来 ================= */
 
     function stopMotion() {
@@ -131,12 +140,10 @@
         S.anim = null;
     }
 
-    /** 停下来了：把停在第几帧、缩放多少回报给原生层落盘。 */
+    /** 停下来了：停在第几帧、缩放多少、帧图拖到了哪儿，回报给原生层落盘（下次启动照这个样子恢复）。 */
     function settle() {
         if (!S.ready) return;
-        var h = hitBox(), i;
-        for (i = 0; i < 4; i++) h[i] = round(h[i], 4);
-        C.Storage.save({ frame: index(), zoom: round(S.zoom, 4), hit: h });
+        C.Storage.save({ frame: index(), zoom: round(S.zoom, 4), ox: round(S.ox, 2), oy: round(S.oy, 2), hit: reportedHit() });
     }
 
     function requestRender() {
@@ -225,7 +232,8 @@
 
     /* ================= 画 ================= */
 
-    function paint() {
+    /** 画一帧。plain = 只画车，不画底部那行提示 / 进度（存快照用：提示文字不进快照）。 */
+    function paint(plain) {
         S.draws++;
         ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
         ctx.clearRect(0, 0, S.w, S.h);
@@ -236,7 +244,7 @@
             C.Plate.draw(ctx, i, r, S.dpr);
             ctx.globalAlpha = 1;
         }
-        overlay();
+        if (!plain) overlay();
     }
 
     /** 画面底部居中一行小字，底下垫一块半透明的底（车压在字上也看得清）。一行放不下就截断。 */
@@ -255,7 +263,7 @@
     }
 
     function overlay() {
-        if (!S.ready && !S.failed) {                // 加载进度：底部一条细线 + 数字
+        if (!S.ready && !S.failed && !S.quiet) {     // 加载进度：底部一条细线 + 数字（车位上垫着快照时不画）
             var p = S.files.length ? S.loaded / S.files.length : 0;
             ctx.fillStyle = 'rgba(127, 127, 127, 0.35)';
             ctx.fillRect(S.w * 0.2, S.h - 5, S.w * 0.6, 2);
@@ -309,6 +317,14 @@
             S.files = (cfg.files || []).slice().sort(natural);
             S.pos = S.init ? wrap(S.init.frame) : S.start;
             S.zoom = S.init ? clamp(S.init.zoom, 1, ZOOM_MAX) : 1;
+            S.ox = S.init && isFinite(S.init.ox) ? S.init.ox : 0;      // 放大后拖到了哪儿（限位等帧图尺寸知道了再做）
+            S.oy = S.init && isFinite(S.init.oy) ? S.init.oy : 0;
+            /* 清单里带了车的包围盒（素材工具 scan 写的 bounds）：直接用。没带才在帧图到齐之后现算（analyze） */
+            var b = cfg.bounds;
+            if (b && b.length === 4 && b[0] >= 0 && b[1] >= 0 && b[2] <= 1 && b[3] <= 1 && b[0] < b[2] && b[1] < b[3]) {
+                S.bounds = b;
+                preset = true;
+            }
             if (S.files.length !== S.n) {
                 return fail('车图数量不对：应有 ' + S.n + ' 张，清单里只有 ' + S.files.length + ' 张');
             }
@@ -341,7 +357,8 @@
      *                               查方向连不连续：相邻两帧的变化忽然比别处大很多（含最后一帧接第一帧）。
      *   车在帧图里的位置 —— 36 帧里不透明像素的并集（0..1）。帧图不透明（白底 JPG）时就是整张图。
      * 不按原尺寸读：那是 36 次整图的 getImageData，车机上要卡好几秒才放开手势。缩图取格子平均，画法带来的零点几的差别不影响判断。
-     * 只是粗查（发现可疑就警告）；真要判断准不准，看 tools/car360_assets.py scan 出来的拼图。
+     * 只是粗查（发现可疑就警告）；真要判断准不准，看 tools/car360_assets.py scan 出来的拼图 ——
+     * 正式素材 scan 过了、清单里带了 bounds，页面就不走这一步（36 次解码读像素在车机上要好几秒）。
      */
     function analyze() {
         var n = S.n, grid = 16, sigs = [], warns = [], d = [], x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1, i, j, x, y, o, a, c, s, p, q;
@@ -388,7 +405,7 @@
     }
 
     function afterFrames() {
-        var warns = analyze(), left = 2;
+        var warns = preset ? [] : analyze(), left = 2;
         C.Color.load(S.files, 'images/', function (w) { if (w) warns.push(w); step(); });
         C.Plate.load('config/plate-positions.json', S.n, function (w) { if (w) warns.push(w); step(); });
         function step() {                             // 遮罩和车牌坐标都读完了才放开手势：加载完成后再启用完整旋转
@@ -416,6 +433,7 @@
         canvas.height = Math.round(h * dpr);
         clampPan();
         requestRender();
+        settle();        // 车位大小变了，车的包围盒（占车位的比例）跟着变：重新报一次，原生层靠它判断按没按到车
     }
 
     /* ================= 给原生层（和桌面调试）用的入口 ================= */
@@ -429,6 +447,7 @@
         S.plate = init.plate;
         S.night = init.night;
         S.init = init.view && isFinite(init.view.frame) && isFinite(init.view.zoom) ? init.view : null;
+        S.quiet = !!init.quiet;
         C.Plate.set(S.plate);
         gesture = new C.Gesture(canvas, H);
         window.addEventListener('resize', resize, false);
@@ -498,6 +517,31 @@
         /** 原生层把这次触摸判给了别的手势（长按拾起卡片）：页面停掉这次拖动。 */
         cancelTouch: function () { H.cancel(); },
 
+        /**
+         * 把画面现在的样子交给原生层存着（Car360Web.onShot）：原生层下次启动先拿它垫在车位上，这一页加载完再原样换上 ——
+         * 页面冷启动要好几秒，不垫的话那几秒车位上不是低模就是「加载中」。
+         * 交两样：一张 PNG（data URL，只有车，没有底部的提示文字）和当时的视角、车漆、车牌、昼夜；
+         * 原生层下次启动拿这些和当时的设置对一遍，对得上才垫。原生层在页面就绪之后叫：页面还亮着的时候留一张，
+         * 每次进后台之前再留一张。页面正转着（手指按着、惯性里）就停在正显示的这一帧上，视角照这个报 ——
+         * 快照和原生层存下来的视角（onView）必须是同一回事，不然下次启动对不上，这张白存。
+         * 还没就绪 / 已经不用了返回 false。
+         */
+        shot: function () {
+            if (!S.ready || S.disposed || !canvas) return false;
+            if (S.drag || S.vel || S.target !== null) { S.drag = false; stopMotion(); S.pos = index(); }
+            settle();
+            paint(true);                                    // 只画车，不画底部的提示
+            var url;
+            try { url = canvas.toDataURL('image/png'); } catch (e) { url = ''; }
+            paint();                                        // 提示补回去：原生层是趁页面还亮着的时候叫的，画面不能停在没有提示的样子
+            if (!url || !cb.shot) return false;
+            cb.shot(JSON.stringify({
+                frame: index(), zoom: round(S.zoom, 4), ox: round(S.ox, 2), oy: round(S.oy, 2), hit: reportedHit(),
+                color: S.color || S.paint, plate: S.plate, night: S.night
+            }), url);
+            return true;
+        },
+
         /** 现在的全部状态（JSON 字符串），给自检脚本和真机排查用。 */
         state: function () {
             var r = rect(), h = hitBox();
@@ -510,8 +554,9 @@
                 rect: [round(r.x, 2), round(r.y, 2), round(r.w, 2), round(r.h, 2)],
                 hit: [round(h[0], 4), round(h[1], 4), round(h[2], 4), round(h[3], 4)],
                 color: S.color || S.paint, original: C.Color.original(), painting: C.Color.active(),
+                bounds: [round(S.bounds[0], 5), round(S.bounds[1], 5), round(S.bounds[2], 5), round(S.bounds[3], 5)], preset: preset,
                 masks: C.Color.count(), repaints: C.Color.repaints(), plates: C.Plate.count(),
-                plate: S.plate, night: S.night, draws: S.draws, notice: S.notice,
+                plate: S.plate, night: S.night, quiet: S.quiet, draws: S.draws, notice: S.notice,
                 size: [S.w, S.h, canvas ? canvas.width : 0, canvas ? canvas.height : 0]
             });
         },

@@ -27,7 +27,8 @@ import java.util.List;
  * ponytail: 画家算法；真出现错序再升级成逐像素 z-buffer。
  *
  * <p>v1.0.4 起极简导航卡上住的是 36 帧看车（{@link Car360Web}：36 张车图按拖动距离换帧，不用模型）。
- * 这套低模是它的替身：车图还没加载完的那一两秒、以及看车页起不来（素材缺失、WebView 不可用）的时候顶上。
+ * 这套低模只在看车页起不来（素材缺失、WebView 不可用）的时候顶上 —— 加载期间不垫它，垫的是上次留下的快照
+ * （见 {@link Car3DHost}）：先出一辆低模再跳成真车，像是出了错。
  * 车漆预设、"#rrggbb" 小工具、和看车页之间的两条约定（启动参数、JS 字符串字面量）两头共用，所以留在这里。
  */
 public final class Car3D {
@@ -448,17 +449,30 @@ public final class Car3D {
 
     /**
      * 看车页的启动参数（URL hash）。Car360Web 把它挂在地址上带进去，页面里的 storage.js 拆开：
-     * c=车漆  p=车牌文字  pb / pf=牌面底色 / 文字色  n=1 夜间  f / z=停在第几帧（0 起）、缩放倍率。
+     * c=车漆  p=车牌文字  pb / pf=牌面底色 / 文字色  n=1 夜间
+     * f / z / x / y=停在第几帧（0 起）、缩放倍率、帧图拖到了哪儿（像素）
+     * q=1 加载期间不画进度（车位上垫着上次的快照，见 Car3DHost）。
      * 牌面颜色传空串、hasView 为假 = 出厂值，这一项就不带，页面用自己的默认值。
      */
     public static String startHash(int body, String plate, String plateBg, String plateFg, boolean night,
-                                   boolean hasView, float frame, float zoom) {
+                                   boolean hasView, float frame, float zoom, float panX, float panY, boolean quiet) {
         StringBuilder h = new StringBuilder("#c=").append(hex(body).substring(1)).append("&p=").append(encode(plate));
         if (plateBg.length() > 0) h.append("&pb=").append(plateBg.substring(1));
         if (plateFg.length() > 0) h.append("&pf=").append(plateFg.substring(1));
         if (night) h.append("&n=1");
-        if (hasView) h.append("&f=").append(frame).append("&z=").append(zoom);
+        if (hasView) h.append("&f=").append(frame).append("&z=").append(zoom).append("&x=").append(panX).append("&y=").append(panY);
+        if (quiet) h.append("&q=1");
         return h.toString();
+    }
+
+    /**
+     * 上次的快照和现在存的视角是不是同一回事（Car3DHost 拿它决定要不要把快照垫在车位上）：
+     * 两边都是 { 帧号, 缩放, 横向偏移, 纵向偏移 }。snap 是页面报的（double：缩放四位小数、偏移两位小数），
+     * now 是 Prefs 里存下来的同一份（float），不能直接比相等，留一点容差。缺字段（NaN）永远对不上。
+     */
+    public static boolean sameView(double[] snap, float[] now) {
+        return Math.abs(snap[0] - now[0]) <= 0.01 && Math.abs(snap[1] - now[1]) <= 0.001
+                && Math.abs(snap[2] - now[2]) <= 0.011 && Math.abs(snap[3] - now[3]) <= 0.011;
     }
 
     private static String encode(String s) {
@@ -486,6 +500,24 @@ public final class Car3D {
             }
         }
         return b.append('"').toString();
+    }
+
+    /** 看车页 index.html 里启动参数的占位：head 里那一行的原文，一个字符都不能差（见 {@link #injectStart}）。 */
+    public static final String START_MARK = "window.__CAR360_START__=\"\"";
+
+    /**
+     * 把启动参数装进看车页的 HTML：占位 {@link #START_MARK} 换成 {@code window.__CAR360_START__="#c=…"}。
+     * 按占位的原文找位置，不按标签名找：标签名在文件开头的注释里也会出现，按它找会把脚本插进注释里，
+     * 整行等于没写（v1.0.4 真机上保存的车牌 / 车色 / 视角因此没恢复过一次）。
+     *
+     * @param hash 启动参数，{@link #startHash} 的结果
+     * @return 装好的 HTML；页面里找不到占位返回 null，调用方当看车页不可用
+     */
+    public static String injectStart(String html, String hash) {
+        if (html == null) return null;
+        int at = html.indexOf(START_MARK);
+        if (at < 0) return null;
+        return html.substring(0, at) + "window.__CAR360_START__=" + jsQuote(hash) + html.substring(at + START_MARK.length());
     }
 
     /** 车牌还是空的：键盘先选省份。 */

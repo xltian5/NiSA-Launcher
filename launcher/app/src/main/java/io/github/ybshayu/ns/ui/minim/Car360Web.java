@@ -37,18 +37,19 @@ import java.util.ArrayList;
  *   <li><b>资源</b>：页面、脚本、帧图、车身遮罩都挂在虚拟地址 {@link #ORIGIN} 下，请求不出网，
  *       全部由 {@link #shouldInterceptRequest} 从 assets 里读。不用 {@code file:///android_asset/}
  *       是因为 KitKat 的 WebView 对 file:// 页面限制 JS 桥，默认也不许 file 之间发 XHR（页面要读 config/）。
- *       主文档不走拦截：index.html 由 Java 从 assets 读出来，带启动参数 {@code window.__CAR360_START__}
- *       用 {@code loadDataWithBaseURL} 装进去 —— KitKat 的 WebView 对主文档请求不一定会调
+ *       主文档不走拦截：index.html 由 Java 从 assets 读出来，把启动参数装进 {@code window.__CAR360_START__}
+ *       （{@link Car3D#injectStart}）用 {@code loadDataWithBaseURL} 装进去 —— KitKat 的 WebView 对主文档请求不一定会调
  *       {@code shouldInterceptRequest}，子资源（脚本、样式、图片、XHR）一定会。</li>
- *   <li><b>Java → JS</b>：启动参数（车漆、车牌、昼夜、停在第几帧、缩放）挂在 URL hash 上，页面一加载就是对的；
+ *   <li><b>Java → JS</b>：启动参数（车漆、车牌、昼夜、停在第几帧、缩放、偏移）挂在 URL hash 上，页面一加载就是对的；
  *       之后的变化走 {@code evaluateJavascript} 调 {@code Car360.API}。</li>
- *   <li><b>JS → Java</b>：{@code addJavascriptInterface} 暴露 {@code AndroidCar}，只有四个带
- *       {@link JavascriptInterface} 的方法（就绪 / 失败 / 警告 / 视角），没有别的口子。
- *       回调跑在 WebView 自己的线程上，一律 {@link #post} 回主线程再动界面。</li>
+ *   <li><b>JS → Java</b>：{@code addJavascriptInterface} 暴露 {@code AndroidCar}，只有五个带
+ *       {@link JavascriptInterface} 的方法（就绪 / 失败 / 警告 / 视角 / 快照），没有别的口子。
+ *       回调跑在 WebView 自己的线程上，一律 {@link #post} 回主线程再动界面（快照除外：它不碰界面，就在那个线程上写文件）。</li>
  *   <li><b>触摸</b>：照 {@link Car3DView} 的写法在 {@link #dispatchTouchEvent} 里自己管
  *       按下 / 拖动 / 长按 / 抬起——转车缩放交给页面，轻点和长按转给宿主卡片，语义和低模时一样。</li>
  *   <li><b>生命周期</b>：{@link #pauseAll} / {@link #resumeAll} / {@link #destroyAll} 由 Activity 调；
- *       单个实例用完由宿主调 {@link #release()}。页面静止时自己不渲染（见 viewer.js）。</li>
+ *       单个实例用完由宿主调 {@link #release()}。页面只有一块：设置页的大预览打开时把同一块借过去显示
+ *       （{@link Car3DHost#adoptFrom}），不另加载一遍。页面静止时自己不渲染（见 viewer.js）。</li>
  * </ul>
  */
 public class Car360Web extends WebView {
@@ -63,14 +64,20 @@ public class Car360Web extends WebView {
     private static final String ASSET_DIR = "car360/";
     /** 从开始加载到页面报「就绪」最多等这么久；超了就当它起不来，退回低模。搬家后等页面回应也是这个时限。 */
     private static final int READY_TIMEOUT_MS = 20000;
+    /** 搬家之后等页面回应的时限：它早就加载好了，回一句视角而已（见 onAttachedToWindow）。 */
+    private static final int MOVED_TIMEOUT_MS = 3000;
 
     /** 还活着的实例，给 Activity 的 onPause / onResume / onDestroy 用。 */
     private static final ArrayList<Car360Web> LIVE = new ArrayList<Car360Web>();
 
-    /** Activity 进后台：WebView 自己的暂停（页面转不可见，不再出帧）+ 页面的 pause（见 viewer.js）。 */
+    /**
+     * Activity 进后台：WebView 自己的暂停（页面转不可见，不再出帧）+ 页面的 pause（见 viewer.js）。
+     * 暂停之前先叫页面留一张快照 —— 下次启动拿它垫在车位上（见 {@link Car3DHost}）。
+     */
     public static void pauseAll() {
         for (int i = 0; i < LIVE.size(); i++) {
             Car360Web w = LIVE.get(i);
+            w.js("shot");
             w.onPause();
             w.js("pause");
         }
@@ -91,7 +98,7 @@ public class Car360Web extends WebView {
 
     private final Prefs prefs;
     /** 按在车上轻点 / 长按时要转发的卡片；设置页的大预览传 null。 */
-    private final View card;
+    private View card;
     private final int touchSlop;
 
     private boolean tracking, moved, longFired;
@@ -109,13 +116,23 @@ public class Car360Web extends WebView {
         }
     };
 
+    /** 搬过家了（见 onAttachedToWindow；和触摸那个 moved 不是一回事）：之后看门狗再超时就不是素材的问题，宿主会丢掉这块重新建。 */
+    private boolean transplanted;
+
+    boolean transplanted() {
+        return transplanted;
+    }
+
     private final Runnable watchdog = new Runnable() {
         public void run() {
-            if (!released) host.onWebFail(Car360Web.this, READY_TIMEOUT_MS / 1000 + " 秒内页面没有回应（没报就绪，或搬家后没再回报）");
+            if (released) return;
+            host.onWebFail(Car360Web.this, transplanted
+                    ? "搬了家之后 " + MOVED_TIMEOUT_MS / 1000 + " 秒内页面没有回应"
+                    : READY_TIMEOUT_MS / 1000 + " 秒内页面没有回应（没报就绪）");
         }
     };
 
-    /** 页面那边能调的四个方法（名字和 index.html 里写的一致）。都在 WebView 的线程上回调。 */
+    /** 页面那边能调的五个方法（名字和 index.html 里写的一致）。都在 WebView 的线程上回调。 */
     private final Object bridge = new Object() {
         @JavascriptInterface
         public void onReady() {
@@ -143,7 +160,7 @@ public class Car360Web extends WebView {
             Log.w(TAG, "素材有问题：" + why);
         }
 
-        /** 车停下来（松手 / 惯性结束 / 缩放结束 / 复位）后的视角 {"frame":..,"zoom":..,"hit":[..]}：落盘，hit 记下来判断按没按到车。 */
+        /** 车停下来（松手 / 惯性结束 / 缩放结束 / 复位）后的视角 {"frame":..,"zoom":..,"ox":..,"oy":..,"hit":[..]}：落盘，hit 记下来判断按没按到车。 */
         @JavascriptInterface
         public void onView(String json) {
             final String j = json == null ? "" : json;
@@ -154,9 +171,43 @@ public class Car360Web extends WebView {
                 }
             });
         }
+
+        /**
+         * 页面留下的一张快照（原生层调 Car360.API.shot 之后）：meta 是当时的视角、车漆、车牌、昼夜（JSON），
+         * png 是画面（data:image/png;base64,…，只有车）。不回主线程：由宿主直接写文件（见 {@link Car3DHost#onShot}）。
+         */
+        @JavascriptInterface
+        public void onShot(String meta, String png) {
+            host.onShot(meta, png);
+        }
     };
 
-    private final Car3DHost host;
+    /** 现在显示它的宿主：主页卡片的车模位，或者借了过去的大预览（见 {@link #rebind}）。快照的回调在别的线程上，别读到换到一半的值。 */
+    private volatile Car3DHost host;
+
+    /** 车位上垫着上次的快照（{@link Car3DHost} 在本视图挂上窗口之前调）：页面加载期间不画进度（启动参数 q=1），
+     *  车的位置先按快照里的包围盒算 —— 加载那几秒按在车上，轻点 / 长按照旧转给卡片，不会落到卡片上变成翻页。 */
+    private boolean quiet;
+
+    void overShot(float[] box) {
+        quiet = true;
+        if (box != null) hit = box;
+    }
+
+    /** 已经 release 了（见 {@link Car360Web#release}）：宿主销毁时别再把它往视图树里搬。 */
+    boolean isReleased() {
+        return released;
+    }
+
+    /**
+     * 这块页面换了个宿主显示（主页卡片 ⇄ 设置页的大预览，见 {@link Car3DHost#lend}）：之后就绪 / 失败回报给新宿主，
+     * 在车上轻点 / 长按也不再转给原来的卡片（大预览传 null）。页面本身不重新加载，只是视图搬了个家。
+     */
+    void rebind(Car3DHost newHost, View newCard) {
+        end();
+        card = newCard;
+        host = newHost;
+    }
 
     Car360Web(Context c, final Prefs prefs, final View card, final Car3DHost host) {
         super(c);
@@ -226,7 +277,7 @@ public class Car360Web extends WebView {
         });
     }
 
-    /** 挂上过一次了：之后再次挂上是跨昼夜重建卡片时搬了家（见 Car3DHost.setCard）。 */
+    /** 挂上过一次了：之后再次挂上是搬了家（借给设置页的大预览 / 还回来，或昼夜切换换卡片，见 Car3DHost）。 */
     private boolean attached;
 
     @Override
@@ -239,12 +290,14 @@ public class Car360Web extends WebView {
             load();
             postDelayed(watchdog, READY_TIMEOUT_MS);
         } else {
-            /* 搬家后查一下页面还活着没有 —— WebView 脱离过窗口，老内核上画面不一定回得来：
-             * 让它补一帧、再报一次视角（onView 会撤掉看门狗）；20 秒没动静就退回低模。 */
+            /* 搬家后查一下页面还活着没有 —— WebView 脱离过窗口，老内核上画面不一定回得来（借给设置页的大预览、
+             * 还回来、昼夜切换换卡片都要搬）：让它补一帧、再报一次视角（onView 会撤掉看门狗）；
+             * 这么久没动静就当它没回来（transplanted），宿主丢掉这块重新建。 */
             js("resume");
             js("ping");
-            postDelayed(watchdog, READY_TIMEOUT_MS);
+            postDelayed(watchdog, MOVED_TIMEOUT_MS);
             invalidate();
+            transplanted = true;
         }
         attached = true;
     }
@@ -252,15 +305,15 @@ public class Car360Web extends WebView {
     /* ================= 资源 ================= */
 
     /** 启动参数挂在 URL hash 上（格式见 Car3D.startHash，页面里 storage.js 拆）。 */
-    private static String startHash(Prefs prefs) {
+    private String startHash(Prefs prefs) {
         return Car3D.startHash(prefs.getCarColor(), prefs.getCarPlate(),
                 prefs.getCarPlateBg(), prefs.getCarPlateFg(), MinimSkin.night(), prefs.hasCarFrame(),
-                prefs.getCarFrame(), prefs.getCarZoom());
+                prefs.getCarFrame(), prefs.getCarZoom(), prefs.getCarPanX(), prefs.getCarPanY(), quiet);
     }
 
     /**
-     * 把页面装进来：index.html 从 assets 读成字符串，把启动参数作为 {@code window.__CAR360_START__}
-     * 插在 {@code <head>} 后面，用 {@link #ORIGIN} 当 base URL 交给 {@code loadDataWithBaseURL} ——
+     * 把页面装进来：index.html 从 assets 读成字符串，启动参数按占位换成 {@code window.__CAR360_START__}
+     * （{@link Car3D#injectStart}），用 {@link #ORIGIN} 当 base URL 交给 {@code loadDataWithBaseURL} ——
      * 页面里的相对地址（css、js、images、config）都按这个 base URL 解析，再走 {@link #shouldInterceptRequest}。
      * 不直接 {@code loadUrl(ORIGIN + "index.html" + hash)}：KitKat 上主文档请求不保证经过拦截。
      */
@@ -276,11 +329,14 @@ public class Car360Web extends WebView {
             host.onWebFail(this, "assets 里读不到 car360/index.html");
             return;
         }
-        String inject = "<script>window.__CAR360_START__=" + Car3D.jsQuote(startHash(prefs)) + ";</script>";
-        int at = html.indexOf("<head>");
-        html = at >= 0 ? html.substring(0, at + 6) + inject + html.substring(at + 6) : inject + html;
+        String page = Car3D.injectStart(html, startHash(prefs));
+        if (page == null) {
+            Log.w(TAG, "index.html 里没有启动参数的占位 " + Car3D.START_MARK);
+            host.onWebFail(this, "car360/index.html 里没有启动参数的占位");
+            return;
+        }
         try {
-            loadDataWithBaseURL(ORIGIN, html, "text/html", "utf-8", ORIGIN + "index.html");
+            loadDataWithBaseURL(ORIGIN, page, "text/html", "utf-8", ORIGIN + "index.html");
         } catch (Throwable t) {
             Log.w(TAG, "loadDataWithBaseURL 失败: " + t);
             host.onWebFail(this, "看车页加载失败：" + t);
@@ -333,8 +389,8 @@ public class Car360Web extends WebView {
     /* ================= JS → Java ================= */
 
     /**
-     * 页面报上来的视角 {"frame":..,"zoom":..,"hit":[..]}：停在第几帧、缩放多少落盘，下次进主页还是这个角度；
-     * hit 是车的屏幕包围盒（见 {@link #hit}）。数字不合法（缺字段 / NaN）就不存。
+     * 页面报上来的视角 {"frame":..,"zoom":..,"ox":..,"oy":..,"hit":[..]}：停在第几帧、缩放多少、帧图拖到了哪儿落盘，
+     * 下次进主页还是这个样子；hit 是车的屏幕包围盒（见 {@link #hit}）。帧号或缩放不合法（缺字段 / NaN）就不存。
      */
     private void saveView(String json) {
         try {
@@ -342,7 +398,7 @@ public class Car360Web extends WebView {
             double frame = o.optDouble("frame", Double.NaN);
             double zoom = o.optDouble("zoom", Double.NaN);
             if (!Double.isNaN(frame) && !Double.isNaN(zoom)) {
-                prefs.setCarFrame((float) frame, (float) zoom);
+                prefs.setCarFrame((float) frame, (float) zoom, (float) o.optDouble("ox", 0), (float) o.optDouble("oy", 0));
             }
             float[] box = hitBox(o);
             if (box != null) hit = box;
@@ -352,7 +408,7 @@ public class Car360Web extends WebView {
     }
 
     /** hit = [x0, y0, x1, y1]，各是占这块视图宽 / 高的比例（0..1，左上角是原点）。不是四个 0..1 的数就当没有。 */
-    private static float[] hitBox(JSONObject o) {
+    static float[] hitBox(JSONObject o) {
         JSONArray a = o.optJSONArray("hit");
         if (a == null || a.length() != 4) return null;
         float[] b = new float[4];
@@ -386,6 +442,11 @@ public class Car360Web extends WebView {
     /** 长按已经判给卡片了：让页面停掉这次手势（见 viewer.js 的 cancelTouch）。 */
     void cancelTouch() {
         js("cancelTouch");
+    }
+
+    /** 叫页面留一张快照（页面交来之后走 {@link Car3DHost#onShot}）。没就绪时页面什么都不交。 */
+    void shot() {
+        js("shot");
     }
 
     /** 调 Car360.API 上的一个方法。页面没加载完 / 已经释放时什么都不发生。 */

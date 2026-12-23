@@ -643,8 +643,11 @@ public class SettingsPage extends Page {
         LinearLayout row = Ui.row(c);
         col.addView(row, Ui.lpm(LayoutParams.MATCH_PARENT, 0, 1f, 0, 16, 0, 0));
 
-        /* 左：大预览。它的角度、车漆、车牌就是主页卡片上的那个 */
+        /* 左：大预览。它的角度、车漆、车牌就是主页卡片上的那个 —— 主页那块看车页已经加载好的话，
+           直接借过来显示，浮层一打开就是真车（不用再等一遍 36 帧）。借不到（主页的页面还没就绪 /
+           不可用）就自己加载，这期间车位空着，只留页面上那行加载进度（Car3DHost 加载期间不垫低模）。 */
         carPreview = new Car3DHost(c, prefs);
+        carPreview.adoptFrom(host != null ? host.carHost() : null);
         LinearLayout left = Ui.col(c);
         left.addView(carPreview, Ui.lp(LayoutParams.MATCH_PARENT, 0, 1f));
         TextView tip = Ui.text(c, "按住左右拖动转车，双指缩放，松手记住角度", 12, Palette.TX, false);
@@ -944,7 +947,7 @@ public class SettingsPage extends Page {
         return t;
     }
 
-    /** 关掉并移除「车模」浮层：预览里的 WebView 就地释放。主页那辆车自己监听 Prefs，不用再通知。 */
+    /** 关掉并移除「车模」浮层：预览里自己的 WebView 就地释放，借主页卡片的那块还回去。主页那辆车自己监听 Prefs，不用再通知。 */
     private void dismissCarEditor() {
         if (carOverlay == null) return;
         ViewParent pr = carOverlay.getParent();

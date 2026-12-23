@@ -37,7 +37,8 @@ import javax.imageio.ImageIO;
  *   <li>遮挡：每个角度把所有面扫成像素取最近，和画家算法的结果逐像素比 —— 该露出来的面没被盖住，
  *       看进车厢的像素画上去的都是黑的内壁。</li>
  * </ol>
- * 外带车漆预设和 36 帧看车页之间那两条约定的格式：启动参数 hash（Car3D.startHash）和默认原车色（见 bridge）。
+ * 外带车漆预设和 36 帧看车页之间那几条约定：启动参数 hash（Car3D.startHash）、默认原车色（见 bridge），
+ * 以及启动参数装进真实 index.html 的位置（Car3D.injectStart，见 inject）。
  * 另外渲染一张多角度拼图（sheet.png）给人工核对观感 —— 好不好看这部分断言不了。
  * 拼图最下面一块是主页卡片那块空档的原尺寸（396×370 设计像素），车在卡片上有多大按那块看。
  */
@@ -57,6 +58,7 @@ public class Car3DCheck {
         facing();
         plateRules();
         bridge();
+        inject();
         rasterChecks();
         String out = args.length > 0 ? args[0] : "_scratch/car3d/sheet.png";
         sheet(out);
@@ -153,9 +155,9 @@ public class Car3DCheck {
     /** 和看车页（assets/car360）之间的约定（36 帧看车在主页上，这套低模只是它的替身）：
      *  Car360Web 拼给页面的启动参数、送进 JS 的字符串字面量。页面对同一条启动参数的解析由 tools/check_car360.js 第 8 节验。 */
     private static void bridge() {
-        String h = Car3D.startHash(0xFFA92327, "粤B123456", "#ffd400", "#17191d", true, true, 12f, 1.5f);
-        check("#c=a92327&p=%E7%B2%A4B123456&pb=ffd400&pf=17191d&n=1&f=12.0&z=1.5".equals(h), "启动参数全字段：车漆 / 车牌（URL 编码）/ 牌面颜色 / 夜间 / 停在第几帧、缩放  " + h);
-        check("#c=293860&p=".equals(Car3D.startHash(Car3D.DEFAULT_BODY, "", "", "", false, false, 0f, 1f)),
+        String h = Car3D.startHash(0xFFA92327, "粤B123456", "#ffd400", "#17191d", true, true, 12f, 1.5f, 24.5f, -8f, true);
+        check("#c=a92327&p=%E7%B2%A4B123456&pb=ffd400&pf=17191d&n=1&f=12.0&z=1.5&x=24.5&y=-8.0&q=1".equals(h), "启动参数全字段：车漆 / 车牌（URL 编码）/ 牌面颜色 / 夜间 / 停在第几帧、缩放、偏移 / 垫着快照时不画进度  " + h);
+        check("#c=293860&p=".equals(Car3D.startHash(Car3D.DEFAULT_BODY, "", "", "", false, false, 0f, 1f, 0f, 0f, false)),
                 "出厂设置：不带牌面颜色和视角，页面用自己的默认值");
         check("\"\\u4e2dA\\\"\\\\n\"".equals(Car3D.jsQuote("中A\"\\n")), "JS 字符串字面量：非 ASCII 写成 \\uXXXX，引号和反斜杠转义  " + Car3D.jsQuote("中A\"\\n"));
         check(Car3D.parseHex("#Abc123", 0) == 0xFFABC123 && Car3D.parseHex("abc123", 0) == 0xFFABC123
@@ -165,6 +167,42 @@ public class Car3DCheck {
         boolean six = Car3D.PAINTS.length == Car3D.PAINT_NAMES.length && Car3D.PAINTS[0] == Car3D.DEFAULT_BODY;
         for (int c : Car3D.PAINTS) six &= Car3D.hex(c).equals(Car3D.hex(Car3D.parseHex(Car3D.hex(c), 0)));
         check(six, "车漆预设和名称一一对应，第一个是出厂色，hex / parseHex 来回一致");
+        /* 上次的快照 vs Prefs 里的视角：页面报的是 double（缩放四位小数、偏移两位小数），Prefs 存成 float 再读出来 */
+        double[] snap = {34, 1.5833, -119.97, 0.01};
+        float[] now = {(float) snap[0], (float) snap[1], (float) snap[2], (float) snap[3]};
+        check(Car3D.sameView(snap, now), "快照记下的视角和 Prefs 里存下来的同一份（double -> float）对得上");
+        check(!Car3D.sameView(snap, new float[]{35, 1.5833f, -119.97f, 0.01f}) && !Car3D.sameView(snap, new float[]{34, 1.5933f, -119.97f, 0.01f})
+                        && !Car3D.sameView(snap, new float[]{34, 1.5833f, -120.5f, 0.01f}) && !Car3D.sameView(snap, new float[]{34, 1.5833f, -119.97f, 0.04f})
+                        && !Car3D.sameView(new double[]{34, 1.5833, Double.NaN, 0}, now),
+                "差一帧、缩放差百分之一、偏移差半个像素、缺字段：都当对不上（垫错了，页面换上车会跳）");
+    }
+
+    /** 启动参数装进真实的 index.html（Car360Web.load 的做法）：占位换成参数，落在注释之外、页面其它脚本之前。
+     *  v1.0.4 真机上出过一次：按标签名找位置，结果插进了文件开头那段注释里，保存的车牌 / 车色 / 视角全没恢复。 */
+    private static void inject() throws Exception {
+        String file = "launcher/app/src/main/assets/car360/index.html";
+        String html = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(file)), "UTF-8");
+        String hash = Car3D.startHash(0xFFA92327, "粤B123456", "#ffd400", "#17191d", true, true, 12f, 1.5f, 24.5f, -8f, true);
+        String page = Car3D.injectStart(html, hash);
+        String line = "window.__CAR360_START__=" + Car3D.jsQuote(hash);
+        int at = page == null ? -1 : page.indexOf(line);
+        String before = at < 0 ? "" : page.substring(0, at);
+        int open = count(before, "<!--"), close = count(before, "-->");
+        int head = page == null ? -1 : page.indexOf("</head>"), first = page == null ? -1 : page.indexOf("<script src=");
+        check(page != null && at >= 0 && open == close, "启动参数落在 index.html 的注释之外（" + file + "，按占位的原文找位置，"
+                + (at < 0 ? "没找到" : "它前面 " + open + " 段注释都已结束") + "）");
+        check(at >= 0 && at < head && head < first, "启动参数在 head 里、页面其它脚本之前（storage.js 启动时要读它）");
+        check(page != null && page.indexOf(Car3D.START_MARK) < 0
+                        && page.length() == html.length() - Car3D.START_MARK.length() + line.length(),
+                "占位换成参数，页面其余部分一字不动  " + line);
+        check(Car3D.injectStart("<!doctype html><html><head></head></html>", "#c=293860&p=") == null,
+                "页面里没有占位：返回 null，调用方当看车页不可用");
+    }
+
+    private static int count(String s, String part) {
+        int n = 0;
+        for (int at = s.indexOf(part); at >= 0; at = s.indexOf(part, at + part.length())) n++;
+        return n;
     }
 
     /* ---------- 光栅检查：把每个面老老实实扫成像素，和画家算法的结果逐像素比 ---------- */

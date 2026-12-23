@@ -96,11 +96,12 @@ function instrument() {
   const Image0 = window.Image, create = document.createElement.bind(document);
   window.__ev = [];
   window.__made = { image: 0, canvas: 0 };
-  window.AndroidCar = {       // 原生层的四个入口（就绪 / 失败 / 警告 / 视角），来一次记一笔
+  window.AndroidCar = {       // 原生层的五个入口（就绪 / 失败 / 警告 / 视角 / 快照），来一次记一笔
     onReady() { window.__ev.push('ready'); },
     onFail(w) { window.__ev.push('fail:' + w); },
     onWarn(w) { window.__ev.push('warn:' + w); },
-    onView(v) { window.__ev.push('view:' + v); }
+    onView(v) { window.__ev.push('view:' + v); },
+    onShot(m, p) { window.__ev.push('shot:' + m); window.__shot = p; }     // 快照的图（data URL）单独放，不塞进 __ev
   };
   window.Image = function () { window.__made.image++; return new Image0(); };       // 页面里每 new 一个 Image 都记一笔
   window.Image.prototype = Image0.prototype;
@@ -195,6 +196,8 @@ function writeFixtures(fx) {
   d = copy('dup'); fs.copyFileSync(path.join(d, 'images/frame_004.png'), path.join(d, 'images/frame_005.png'));
   d = copy('spin'); cfg(d, names, { spin: -1, start: 9 });
   d = copy('sens'); cfg(d, names, { sensitivity: 36 });
+  d = copy('bounds'); cfg(d, names, { bounds: FX_BOUNDS });                  // 清单里带了车的包围盒（素材工具 scan 写的）
+  d = copy('boundsbad'); cfg(d, names, { bounds: [0.6, 0.6, 0.2, 0.2] });    // 带了，但是写坏的
   fs.rmSync(path.join(copy('noconfig'), 'config'), { recursive: true });
   for (const [name, ext, data] of [['jpg', '.jpg', fx.jpg], ['webp', '.webp', fx.webp]]) {    // JPG / WEBP 帧图；遮罩还是 PNG
     d = copy(name);
@@ -213,8 +216,11 @@ function writeFixtures(fx) {
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
+const START_MARK = 'window.__CAR360_START__=""';       // index.html 里启动参数的占位，和 Car3D.START_MARK 是同一串
 const server = http.createServer((req, res) => {
   const rel = decodeURIComponent(req.url.split('#')[0].split('?')[0]);
+  /* ?start=<启动参数>：模拟车机上的启动方式 —— 原生层把参数装进 index.html 的占位（Car3D.injectStart），地址上没有 hash */
+  const start = new URL(req.url, 'http://x').searchParams.get('start');
   if (rel === '/favicon.ico') { res.writeHead(204); res.end(); return; }
   let file, sub = rel === '/' ? 'index.html' : rel.replace(/^\//, '');
   const m = /^fx\/([a-z0-9]+)\/(.*)$/.exec(sub);         // /fx/<变体>/index.html：页面文件取页面目录，帧图和配置取那个变体的目录
@@ -224,6 +230,12 @@ const server = http.createServer((req, res) => {
   const ok = (p) => (file + path.sep).startsWith(p + path.sep);
   if (!(ok(ROOT) || ok(OUT)) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); res.end('not found'); return; }
   res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+  if (start !== null && path.basename(file) === 'index.html') {
+    /* 没有占位就原样返回：页面按出厂值起，第 8 节的断言会报出来 */
+    const html = fs.readFileSync(file, 'utf8');
+    res.end(html.includes(START_MARK) ? html.replace(START_MARK, 'window.__CAR360_START__=' + JSON.stringify(start)) : html);
+    return;
+  }
   res.end(fs.readFileSync(file));
 });
 
@@ -233,6 +245,7 @@ const server = http.createServer((req, res) => {
 
 const st = (page) => page.evaluate(() => JSON.parse(Car360.API.state()));
 const made = (page) => page.evaluate(() => ({ image: window.__made.image, canvas: window.__made.canvas }));
+const canvases = async (page) => (await made(page)).canvas - ((await st(page)).preset ? 0 : 1);   // 页面建的 canvas 数，不算现算包围盒那一块（清单里带了 bounds 就不建）
 const evs = (page) => page.evaluate(() => window.__ev);
 const views = async (page) => (await evs(page)).filter((e) => e.startsWith('view:')).map((e) => JSON.parse(e.slice(5)));
 const warns = async (page) => (await evs(page)).filter((e) => e.startsWith('warn:')).map((e) => e.slice(5));
@@ -351,6 +364,8 @@ const plateBox = (r, frame, which) => {
 const YELLOW = 'r > 240 && g > 195 && g < 228 && b < 20', DARK = 'r < 60 && g < 60 && b < 60', WHITE = 'r > 235 && g > 235 && b > 235';
 /** 假车在 36 帧里占过的范围（帧图比例）：车身最宽是斜着 21.5° 的时候，半宽 = √(190² + 75²)；上下 y∈[40,208]。 */
 const CAR = [(240 - Math.hypot(190, 75)) / 480, 40 / 240, (240 + Math.hypot(190, 75)) / 480, 208 / 240];
+// 清单里带的 bounds（tools/car360_assets.py 的 frame_bounds 给这套假车算出来的就是它）：车的并集再向外放两格
+const FX_BOUNDS = [CAR[0] - 3.75 / 480, CAR[1] - 3.75 / 240, CAR[2] + 4.75 / 480, CAR[3] + 4.75 / 240].map((v) => +v.toFixed(5));
 /** hit（占画面的比例）框得住画面上的 box（canvas 像素）。 */
 const holds = (hit, box, w, h) => hit[0] <= box[0] / w + 0.003 && hit[1] <= box[1] / h + 0.003 && hit[2] >= (box[2] + 1) / w - 0.003 && hit[3] >= (box[3] + 1) / h - 0.003;
 
@@ -390,7 +405,7 @@ async function main() {
     let mm, n = 0;
     const inline = /<script>([\s\S]*?)<\/script>/g;
     while ((mm = inline.exec(html))) sources.push([`index.html 第 ${++n} 段内联脚本`, mm[1]]);
-    await check('js/ 里就是任务书那几个文件，外加 index.html 两段内联脚本（window.onerror + 启动）', () => assert.deepStrictEqual(sources.map((x) => x[0]).sort(), ['color.js', 'gesture.js', 'plate.js', 'storage.js', 'viewer.js', 'index.html 第 1 段内联脚本', 'index.html 第 2 段内联脚本'].sort()));
+    await check('js/ 里就是任务书那几个文件，外加 index.html 三段内联脚本（启动参数占位 + window.onerror + 启动）', () => assert.deepStrictEqual(sources.map((x) => x[0]).sort(), ['color.js', 'gesture.js', 'plate.js', 'storage.js', 'viewer.js', 'index.html 第 1 段内联脚本', 'index.html 第 2 段内联脚本', 'index.html 第 3 段内联脚本'].sort()));
     for (const [name, code] of sources) {
       await check(`${name}：ES5 语法，没用 Chromium 33 没有的 API`, () => {
         const opts = { ecmaVersion: 5, allowReserved: true };
@@ -478,8 +493,8 @@ async function main() {
   await drag(page, -200);                              // 往回 9 帧：越过第 1 帧接到第 36 帧
   await check('倒着拖过第 1 帧：接第 36 帧', async () => assert.strictEqual((await st(page)).frame, (f0 + 35) % 36, `现在在第 ${(await st(page)).frame + 1} 帧`));
   m = await made(page);
-  await check('转了一圈多：没有重复加载，没有再建 Image / canvas（页面自己一共 2 块：取景取样 1、牌面 1）', () => {
-    assert.strictEqual(m.image, 72); assert.strictEqual(m.canvas, 2, `建了 ${m.canvas} 块 canvas`);
+  await check('转了一圈多：没有重复加载，没有再建 Image / canvas（页面自己一共 1 块牌面；清单里没带 bounds 时再多一块取景取样）', async () => {
+    assert.strictEqual(m.image, 72); assert.strictEqual(await canvases(page), 1, `建了 ${m.canvas} 块 canvas`);
     assert.strictEqual(page.req.filter((r) => /\.(png|jpe?g|webp)$/i.test(r)).length, 72, '帧图或遮罩被重复请求');
     return `Image ${m.image}，canvas ${m.canvas}`;
   });
@@ -618,7 +633,7 @@ async function main() {
     for (const dx of [90, 90, 90, -90, -90, -90]) await drag(page, dx, 0);
     const x = await st(page), mm = await made(page);
     assert(x.repaints - r0 >= 6, `只改色 ${x.repaints - r0} 次`);
-    assert.strictEqual(mm.canvas, 3, `建了 ${mm.canvas} 块 canvas`);
+    assert.strictEqual(await canvases(page), 2, `建了 ${mm.canvas} 块 canvas`);   // 牌面 + 改色的离屏
     assert.strictEqual(mm.image, 72);
     return `改色 ${x.repaints - r0} 次，canvas ${mm.canvas} 块`;
   });
@@ -727,22 +742,38 @@ async function main() {
   await drag(page, -46);                               // 左拖 2 帧
   await api(page, () => Car360.API.setColor('#a92327'));
   await api(page, () => Car360.API.setPlate({ text: '粤B123456', bg: '#ffd400', fg: '#17191d' }));
-  await pinch(page, 60, 96);                           // 1.6 倍
+  await pinch(page, 60, 96, 40);                          // 1.6 倍，两指中点往右挪 40 像素：放大之后拖到了一边
   await settle(page);
   s = await st(page);
   const saved = (await views(page)).pop();
   /* 下面这条和 Java 侧 Car3D.startHash 的输出是同一个格式 —— tools/Car3DCheck.java 断言 Java 那一半，
    * 这里断言页面这一半，两头合起来就是「原生层拼启动参数 -> 页面拆开」这条约定的全部字段。 */
-  const javaHash = `#c=a92327&p=${encodeURIComponent('粤B123456')}&pb=ffd400&pf=17191d&n=1&f=${saved.frame}&z=${saved.zoom}`;
+  const javaHash = `#c=a92327&p=${encodeURIComponent('粤B123456')}&pb=ffd400&pf=17191d&n=1&f=${saved.frame}&z=${saved.zoom}&x=${saved.ox}&y=${saved.oy}`;
   const p2 = await open(javaHash);
   const r = await st(p2);
-  await check('带着上次保存的帧号和缩放启动：重开首页恢复到同一角度；车色、车牌、昼夜也都对', () => {
+  await check('带着上次保存的帧号、缩放、位置启动：重开首页恢复到同一角度，放大后拖到的地方也还在；车色、车牌、昼夜也都对', () => {
+    assert(near(saved.ox, 40, 0.01), '停下来回报的偏移不对');            // 画面内容跟着两指中点右移了多少
     assert.strictEqual(r.frame, saved.frame); assert(near(r.zoom, saved.zoom, 0.002), `zoom=${r.zoom}`);
+    assert(near(r.ox, 40, 0.01) && near(r.oy, 0, 0.01), `偏移恢复成了 (${r.ox}, ${r.oy})`);
     assert.strictEqual(r.color, '#a92327'); assert.strictEqual(r.painting, true);
     assert.deepStrictEqual(r.plate, { text: '粤B123456', bg: '#ffd400', fg: '#17191d' });
     assert.strictEqual(r.night, true);
     return javaHash;
   });
+  /* 车机上没有地址栏 hash：原生层把启动参数装进 index.html 的占位（Car3D.injectStart；Java 那一半对着真实的 index.html
+   * 由 tools/Car3DCheck.java 验），这里静态服务做同样的替换，验页面这一半读得到。
+   * v1.0.4 真机上出过一次：参数被插进了文件开头的注释里，保存的车牌 / 车色 / 视角全没恢复。 */
+  const p3 = await open('?start=' + encodeURIComponent(javaHash));
+  const r3 = await st(p3);
+  await check('车机上的启动方式（原生层把启动参数装进页面占位，地址上没有 hash）：帧号、缩放、位置、车色、车牌、昼夜同样都恢复', async () => {
+    assert.strictEqual(r3.frame, saved.frame); assert(near(r3.zoom, saved.zoom, 0.002), `zoom=${r3.zoom}`);
+    assert(near(r3.ox, 40, 0.01) && near(r3.oy, 0, 0.01), `偏移恢复成了 (${r3.ox}, ${r3.oy})`);
+    assert.strictEqual(r3.color, '#a92327'); assert.strictEqual(r3.painting, true);
+    assert.deepStrictEqual(r3.plate, { text: '粤B123456', bg: '#ffd400', fg: '#17191d' });
+    assert.strictEqual(r3.night, true);
+    return '地址 ' + p3.url().split('/').pop();
+  });
+  await p3.close();
   await check('ping：原生层叫页面再报一次（WebView 搬了家之后靠它确认页面还活着）', async () => {
     const v = await views(p2), n = v.length;
     await p2.evaluate(() => Car360.API.ping());
@@ -750,15 +781,103 @@ async function main() {
     assert.strictEqual(w.length, n + 1); assert.strictEqual(w[n].frame, saved.frame); assert(Array.isArray(w[n].hit));
   });
   await p2.close();
-  for (const [bad, frame, zoom] of [['f=abc&z=xyz', START, 1], ['f=100&z=99', 28, 3], ['f=-5&z=0', 31, 1], ['f=36&z=-2', 0, 1]]) {
+  for (const [bad, frame, zoom, ox, oy] of [['f=abc&z=xyz', START, 1], ['f=100&z=99', 28, 3], ['f=-5&z=0', 31, 1], ['f=36&z=-2', 0, 1],
+                                            ['f=5&z=1.6&x=abc&y=9999', 5, 1.6, 0, 60]]) {
     p = await open('#' + bad);
     const b = await st(p), v0 = (await views(p))[0];
     await p.close();
-    await check(`保存的值坏了（#${bad}）：帧号绕回 0..35、缩放夹到 1..3`, () => {
+    await check(`保存的值坏了（#${bad}）：帧号绕回 0..35、缩放夹到 1..3${ox === undefined ? '' : '、偏移写坏的当 0、拖出画面的夹回来'}`, () => {
       assert.strictEqual(b.frame, frame); assert(near(b.zoom, zoom, 0.001), `zoom=${b.zoom}`);
       assert.strictEqual(v0.frame, frame, '回报的帧号不对');
+      if (ox !== undefined) assert(near(b.ox, ox, 0.01) && near(b.oy, oy, 0.01), `偏移 (${b.ox}, ${b.oy})`);
     });
   }
+
+  /* 快照（v1.0.4 真机第四处：app 一启动车位上先出低模 +「车图加载中 0/36」，几秒后才跳成真车）。
+   * 现在看车页就绪之后、每次进后台之前，原生层调 Car360.API.shot()：页面把画面和当时的状态交给原生层存着，
+   * 下次启动先垫在车位上（启动参数 q=1：这期间不画加载进度）；页面加载完画出来的头一帧必须和快照一模一样 ——
+   * 不然换上的那一刻车会跳一下。两头都是页面这边的事，这里照原生层的做法整条走一遍。 */
+  const pngInfo = (page, url) => page.evaluate(function (url) {      // 把一张快照画到临时 canvas 上，和这一页的画面逐像素比
+    const c = document.getElementById('stage'), g = c.getContext('2d');
+    return new Promise(function (done) {
+      const img = new Image();
+      img.onload = function () {
+        const w = c.width, h = c.height, bottom = h - Math.round(26 * h / c.clientHeight);      // 底部那一行是提示文字的地方
+        const t = document.createElement('canvas'); t.width = w; t.height = h;
+        const tg = t.getContext('2d'); tg.drawImage(img, 0, 0);
+        const s = tg.getImageData(0, 0, w, h).data, a = s, b = g.getImageData(0, 0, w, bottom).data, T = 12 * 255;
+        let bad = 0, solid = 0, strip = 0, i;
+        for (i = 0; i < bottom * w * 4; i += 4) {
+          if (a[i + 3] > 16) solid++;
+          /* 比「预乘 alpha」之后的颜色（0..255）：半透明像素自己的颜色没意义（PNG 存一趟，alpha = 1 的深蓝和纯黑分不开）。
+             留 12 级容差：GPU 画布和软件画布插值出来的边缘能差几个色阶，肉眼看不出来；换了一帧、挪了一个像素都远不止 */
+          if (Math.abs(a[i] * a[i + 3] - b[i] * b[i + 3]) > T || Math.abs(a[i + 1] * a[i + 3] - b[i + 1] * b[i + 3]) > T ||
+              Math.abs(a[i + 2] * a[i + 3] - b[i + 2] * b[i + 3]) > T || Math.abs(a[i + 3] - b[i + 3]) > 12) bad++;
+        }
+        for (i = 3 + bottom * w * 4; i < s.length; i += 4) if (s[i]) strip++;
+        done({ size: [img.width, img.height], canvas: [w, h], bad, solid, total: w * bottom, strip });
+      };
+      img.onerror = function () { done(null); };
+      img.src = url;
+    });
+  }, url);
+  p = await open('#c=' + ORIG_HEX + '&p=' + encodeURIComponent('京A12345'));
+  const stripBox = [0, VH - 26, VW, VH], hintBefore = await grab(p).count('a > 0', stripBox);
+  const took0 = await api(p, () => Car360.API.shot());
+  const hintAfter = await grab(p).count('a > 0', stripBox), firstShot = await pngInfo(p, await p.evaluate(() => window.__shot));
+  await check('shot 只交车：底部那行提示不进快照（不然垫上去时这行字先冒出来再消失）；交完画面原样补回去，提示还在', async () => {
+    assert.strictEqual(took0, true);
+    assert(hintBefore > 0, '还没拖过车，画面底部本该有「左右拖动」提示');
+    assert(firstShot, '快照的 PNG 解不开');
+    assert.strictEqual(firstShot.strip, 0, `快照底部那一行有 ${firstShot.strip} 个像素：提示文字进了快照`);
+    assert.strictEqual(hintAfter, hintBefore, `交之前底部那行 ${hintBefore} 个像素，交之后 ${hintAfter} 个`);
+    return `底部那行：画面上 ${hintBefore} 像素，快照里 0；车占 ${(firstShot.solid / firstShot.total * 100).toFixed(0)}% 的画面`;
+  });
+  await drag(p, 70);                                      // 换个角度，顺手把「左右拖动」提示收掉
+  await pinch(p, 60, 96, 40);
+  await api(p, () => Car360.API.setColor('#a92327'));
+  await api(p, () => Car360.API.setNight(true));
+  await settle(p);
+  const took = await api(p, () => Car360.API.shot());
+  const s1 = await st(p), shots = (await evs(p)).filter((e) => e.startsWith('shot:')), meta = shots.length ? JSON.parse(shots[shots.length - 1].slice(5)) : null;
+  await check('Car360.API.shot：交来一张 PNG，和当时的视角、车漆、车牌、昼夜', async () => {
+    assert.strictEqual(took, true);
+    assert(meta, '没有调 AndroidCar.onShot');
+    assert.strictEqual(meta.frame, s1.frame); assert(near(meta.zoom, s1.zoom, 0.001), `zoom=${meta.zoom}`);
+    assert(near(meta.ox, s1.ox, 0.01) && near(meta.oy, s1.oy, 0.01), `偏移 (${meta.ox}, ${meta.oy})`);
+    assert.deepStrictEqual(meta.hit, s1.hit);
+    assert.strictEqual(meta.color, '#a92327'); assert.deepStrictEqual(meta.plate, s1.plate); assert.strictEqual(meta.night, true);
+    assert.strictEqual(shots.length, 2, '叫一次只交一次');
+    const url = await p.evaluate(() => window.__shot);
+    assert(/^data:image\/png;base64,/.test(url), String(url).slice(0, 40));
+    return `PNG ${Math.round(url.length * 3 / 4 / 1024)} KB，车位 ${s1.size[0]}×${s1.size[1]}`;
+  });
+  /* 下次启动：原生层照 Prefs 拼启动参数（Prefs 里存的就是上一次停下来报的那份），车位上垫着快照所以再带 q=1 */
+  const again = await open(meta ? `#c=${meta.color.slice(1)}&p=${encodeURIComponent(meta.plate.text)}&n=1&f=${s1.frame}&z=${s1.zoom}&x=${s1.ox}&y=${s1.oy}&q=1` : '#q=1');
+  await check('快照和页面重新加载后画的头一帧看不出差别（垫着快照等页面就绪，换上车不跳）；底部那一行除外（重载后提示又从头显示）', async () => {
+    const x = await pngInfo(again, await p.evaluate(() => window.__shot));
+    assert(x, '快照的 PNG 解不开');
+    assert.deepStrictEqual(x.size, x.canvas, `快照 ${x.size.join('×')}，画面 ${x.canvas.join('×')}`);
+    assert(x.solid > x.total * 0.05, `快照里只有 ${x.solid} 个不透明像素，车没进去`);
+    assert(x.bad <= x.solid * 0.002, `${x.bad} 个像素和页面画的头一帧对不上（车占 ${x.solid} 个像素）`);
+    return `车占 ${(x.solid / x.total * 100).toFixed(0)}% 的画面，对不上的像素 ${x.bad} 个`;
+  });
+  await check('车正转着的时候留快照（甩了一下就切到别的 app）：停在正显示的那一帧上，报出去的视角就是这一帧 —— 快照和 Prefs 里的视角对得上', async () => {
+    const v0 = (await views(p)).length;
+    await flick(p, 90);                                    // 快甩，不等它停
+    const took2 = await api(p, () => Car360.API.shot()), s2 = await st(p);
+    await settle(p);
+    const v = (await views(p)).slice(v0), last = v[v.length - 1];
+    const m2 = JSON.parse((await evs(p)).filter((e) => e.startsWith('shot:')).pop().slice(5));
+    assert.strictEqual(took2, true);
+    assert.strictEqual(s2.moving, false, '留快照的时候车该已经停下');
+    assert(v.length > 0, '没报视角');
+    assert.deepStrictEqual([m2.frame, m2.zoom, m2.ox, m2.oy], [last.frame, last.zoom, last.ox, last.oy], '快照记的视角和这次报出去的不一样');
+    assert.deepStrictEqual([last.frame, last.zoom, last.ox, last.oy], [s2.frame, s2.zoom, s2.ox, s2.oy], '报出去的不是画面上正显示的这一帧');
+    return `停在第 ${s2.frame + 1} 帧`;
+  });
+  await again.close();
+  await p.close();
 
   console.log('== 9. 昼夜 / 按需渲染 / 暂停 / 恢复 / 适配 ==');
   await api(page, () => Car360.API.resetView());
@@ -820,6 +939,9 @@ async function main() {
     const inFrame = s.hit.map((x, i) => (x * (i % 2 ? 560 : 520) - s.rect[i % 2 ? 1 : 0]) / s.rect[i % 2 ? 3 : 2]);
     inFrame.forEach((x, i) => assert(near(x, hit0[i], 0.004), `换算回帧图后 hit[${i}]=${x.toFixed(4)}，换车位之前是 ${hit0[i]}`));
     assert(holds(s.hit, await im.bbox(), 780, 840), `hit=${s.hit} 车=${await im.bbox()}`);
+    // 原生层只认页面报上来的包围盒：看车页借给设置页的大预览时车位就这么换大小，不补报的话车顶车底就按不到
+    const v = (await views(page)).pop();
+    assert(v && near(v.zoom, s.zoom, 0.001) && v.hit.every((x, i) => near(x, s.hit[i], 0.0006)), `换车位之后报上来的包围盒 ${JSON.stringify(v && v.hit)}，画面上实际是 ${s.hit}`);
     return `帧图 ${s.rect.map((v) => v.toFixed(0)).join(' × ')}，canvas ${s.size[2]}×${s.size[3]}`;
   });
   await shot(page, '07-preview-large.png');
@@ -831,11 +953,15 @@ async function main() {
   console.log('== 10. 缺东西的时候说实话（不拿假功能凑数） ==');
   if (!REAL) {
     { // 加载进度：把每张图的响应拖慢，趁还没加载完看一眼画面
-      const q = await newPage();
-      await q.setRequestInterception(true);
-      q.on('request', (rq) => setTimeout(() => rq.continue(), /\.(png|jpe?g|webp)$/i.test(rq.url()) ? 150 + Math.random() * 450 : 0));
-      await q.goto(PAGE + 'index.html', { waitUntil: 'domcontentloaded' });
-      await sleep(350);
+      const slow = async (hash) => {
+        const q = await newPage();
+        await q.setRequestInterception(true);
+        q.on('request', (rq) => setTimeout(() => rq.continue(), /\.(png|jpe?g|webp)$/i.test(rq.url()) ? 150 + Math.random() * 450 : 0));
+        await q.goto(PAGE + 'index.html' + hash, { waitUntil: 'domcontentloaded' });
+        await sleep(350);
+        return q;
+      };
+      const q = await slow('');
       const mid = await st(q), g = grab(q);
       const bar = await g.count('a > 100', [VW * 0.2, VH - 5, VW * 0.8, VH - 3]), text = await g.count('a > 100', [0, VH - 14, VW, VH - 6]);
       await shot(q, '01-loading.png');
@@ -845,6 +971,10 @@ async function main() {
         assert(bar > 0 && text > 0, `进度线 ${bar} 像素，文字 ${text} 像素`);
         return `取样时 ${mid.loaded}/36`;
       });
+      await check('还没就绪的时候 shot 交不出东西（这时候存下来的只能是一张空图）', async () => {
+        assert.strictEqual(await q.evaluate(() => Car360.API.shot()), false);
+        assert.deepStrictEqual((await evs(q)).filter((e) => e.startsWith('shot:')), []);
+      });
       await settle(q);
       await check('加载完成之前还不能转；加载完之后可以', async () => {
         assert.strictEqual((await st(q)).ready, true);
@@ -852,6 +982,19 @@ async function main() {
         assert.strictEqual((await st(q)).frame, 3);
       });
       await q.close();
+      { // 原生层在车位上垫着上次的快照（启动参数 q=1）：加载期间页面上什么都不画，不然进度线和字会压在快照上
+        const w = await slow('#q=1');
+        const m = await st(w), ink = await grab(w).count('a > 0');
+        await check('垫着快照加载（q=1）：加载期间页面上一个像素都不画，就绪之后车照常画出来', async () => {
+          assert(m.loaded > 0 && m.loaded < 36 && m.ready === false, `取样时已加载 ${m.loaded} 张`);
+          assert.strictEqual(m.quiet, true);
+          assert.strictEqual(ink, 0, `画面上有 ${ink} 个像素`);
+          await settle(w);
+          assert((await st(w)).ready && (await grab(w).count('a > 16')) > VW * VH * 0.05, '就绪之后车没画出来');
+          return `取样时 ${m.loaded}/36，画面全透明`;
+        });
+        await w.close();
+      }
     }
     p = await open('', 'nomask');
     await check('36 张车身遮罩一张都没有 -> 照样能看车，但明确警告「改色不可用」；设了车色也不进改色流程', async () => {
@@ -925,6 +1068,26 @@ async function main() {
       assert.strictEqual(x.sens, 36); assert.strictEqual(x.frame, 6, `第 ${x.frame + 1} 帧`);
       await p.close();
     });
+    p = await open('', 'bounds');
+    await settle(p);
+    await check('清单里带了 bounds（素材工具 scan 写的车的包围盒）：直接用，不再把 36 帧逐帧解码读像素（车机上这一遍要好几秒）', async () => {
+      const x = await st(p), hb = (await views(p))[0].hit;
+      assert.strictEqual(x.preset, true); assert.deepStrictEqual(x.bounds, FX_BOUNDS);
+      assert.strictEqual((await made(p)).canvas, 0, '还在现算包围盒（多建了一块取景取样的 canvas）');     // 没设车牌，牌面那块也还没建
+      // 和页面自己现算出来的差不多，照样框住车
+      first.hit.forEach((v, i) => assert(near(hb[i], v, 0.006), `hit[${i}] 清单里的是 ${hb[i]}，页面自己算的是 ${v}`));
+      assert(holds(hb, await grab(p).bbox(), VW, VH), `hit=${hb} 车=${await grab(p).bbox()}`);
+      await p.close();
+      return `hit ${JSON.stringify(hb)}，页面一块 canvas 都没建`;
+    }, FX);
+    p = await open('', 'boundsbad');
+    await settle(p);
+    await check('清单里的 bounds 写坏了（四个数围不成一个框）：当没带，照旧现算', async () => {
+      assert.strictEqual((await st(p)).preset, false);
+      assert.strictEqual((await made(p)).canvas, 1, '现算包围盒的那块 canvas 没建');
+      assert.deepStrictEqual((await views(p))[0].hit, first.hit);
+      await p.close();
+    }, FX);
     p = await open('', 'names');
     await check('文件名里的数字不补零（car1、car2 … car36）、清单是按字母序给的：页面按数字自然排序', async () => {
       const x = await st(p);
@@ -946,13 +1109,15 @@ async function main() {
   } else {
     console.log('== 10. 真实素材清点 ==');
     p = await open('');
-    const x = await st(p), w = await warns(p);
+    const x = await st(p), w = await warns(p), mc = await made(p);
     for (const t of w) console.log('  页面警告：' + t);
     await p.close();
-    await check('36 张帧图、36 张车身遮罩、车牌坐标都在，页面没有警告', () => {
+    await check('36 张帧图、36 张车身遮罩、车牌坐标都在，清单里带着车的包围盒（不用逐帧读像素），页面没有警告', () => {
       assert.strictEqual(x.frames, 36); assert.strictEqual(x.masks, 36, '车身遮罩不全'); assert(x.plates > 0, '没有任何一帧有车牌坐标');
+      assert.strictEqual(x.preset, true, 'config/frames.json 里没有 bounds：跑一遍 python -I -X utf8 tools/car360_assets.py scan');
+      assert.strictEqual(mc.canvas, 0, `页面建了 ${mc.canvas} 块 canvas（包围盒取自清单，这一页又没设车牌：一块都不用建）`);
       assert.deepStrictEqual(w, []);
-      return `帧图 ${x.frames}，遮罩 ${x.masks}，有牌的帧 ${x.plates}`;
+      return `帧图 ${x.frames}，遮罩 ${x.masks}，有牌的帧 ${x.plates}，bounds ${JSON.stringify(x.bounds)}`;
     });
   }
 
@@ -963,13 +1128,14 @@ async function main() {
   console.log('== 12. 释放 ==');
   const f2 = (await st(page)).draws;
   await page.evaluate(() => Car360.API.dispose());
-  await check('dispose：canvas 从页面上摘掉，帧图、遮罩都丢掉，之后调什么都不再渲染', async () => {
+  await check('dispose：canvas 从页面上摘掉，帧图、遮罩都丢掉，之后调什么都不再渲染、也交不出快照', async () => {
     assert.strictEqual(await page.evaluate(() => document.querySelectorAll('canvas').length), 0);
     const x = await st(page);
     assert.strictEqual(x.frames, 0); assert.strictEqual(x.masks, 0); assert.strictEqual(x.size[2], 0);
-    await page.evaluate(() => { Car360.API.setColor('#FFFFFF'); Car360.API.resume(); Car360.API.resetView(); Car360.API.dispose(); });
+    await page.evaluate(() => { Car360.API.setColor('#FFFFFF'); Car360.API.resume(); Car360.API.resetView(); Car360.API.dispose(); window.__lateShot = Car360.API.shot(); });
     await sleep(400);
     assert.strictEqual((await st(page)).draws, f2);
+    assert.strictEqual(await page.evaluate(() => window.__lateShot), false, '页面都不用了还交快照');
   });
   await page.close();
 }

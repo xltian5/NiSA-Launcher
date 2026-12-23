@@ -45,7 +45,7 @@
 |---|
 | 左上：原车深蓝 `#293860` + 默认蓝牌「京A12345」；右上：改亮红；左下：珍珠白（逐帧遮罩混色，注意原车是深蓝，暗部会偏银灰）；右下：8 位新能源绿牌「粤B·123456」 |
 
-极简页下面那张整页截图仍是 v1.0.3 的静态车模；没放车图（或页面 20 秒没就绪）时车位自动退回低模车。
+极简页下面那张整页截图仍是 v1.0.3 的静态车模；app 启动时车位先垫上次留下的快照（不再先出低模、几秒后才跳成真车），第一次装上还没有快照时只有一行加载进度；没放车图（或页面 20 秒没就绪）时车位才退回低模车。
 
 **夜呢？** 极简页整页换暗色皮肤，车模跟着压暗并**点亮车灯**，跟车灯信号自动走：
 
@@ -73,7 +73,7 @@
 ### 2. 图标运行时绘制，84 种车道状态零位图
 车道箭头 / 环岛 / 罗盘 / 天气 / 转向图标全部运行时绘制——
 `LanePainter`（84 种车道状态参数化拼装）、`RoundaboutPainter`（三点定圆拟合）、`Vec`（path→位图）三个绘制器取代位图槽位，
-颜色随昼夜主题实时变，整个应用只保留 115 张必要的 PNG。极简页车位的**低模**也是同一个路子：`Car3D` 用约 100 个面拼一辆低模 SUV，正交投影 + 画家算法画出来，`tools/Car3DCheck.java` 在电脑上就能跑它自检（只需 JDK）。v1.0.4 起车位上住的是 36 帧看车页（见下面第 7 节），低模垫在底下：看车页就绪前，或者素材缺失、页面 20 秒没就绪时顶上。
+颜色随昼夜主题实时变，整个应用只保留 115 张必要的 PNG。极简页车位的**低模**也是同一个路子：`Car3D` 用约 100 个面拼一辆低模 SUV，正交投影 + 画家算法画出来，`tools/Car3DCheck.java` 在电脑上就能跑它自检（只需 JDK）。v1.0.4 起车位上住的是 36 帧看车页（见下面第 7 节），低模只做它的后备：看车页起不来（素材缺失、页面 20 秒没就绪）时才顶上。
 
 ### 3. 音乐三音源仲裁
 蓝牙 A2DP + USB 音乐 + FM 收音三路并存：歌名/歌手/进度/上一下一曲三槽同时持有，
@@ -98,7 +98,7 @@ python tools/demo_broadcast.py 全要素    # 中文场景名直接可用
 | <img src="docs/screenshots/settings-colors.jpg" width="88%" /> |
 | 10 槽位 × 27 色板，昼/夜两套独立配置；桌面开关（导航时压暗壁纸 / 卡片页·信息页显示导航信息）+ 车模 + 飞行日志 + 天气城市，全在这一页 |
 
-「车模」点开是全屏编辑浮层，三栏：左边是同一套看车页的大预览（能拖、能缩放），中间车漆（深蓝（出厂原车色）/ 珍珠白 / 亮黑 / 银灰 / 红 / 棕金属漆六个预设 + HEX 键盘、RGB 滑杆自定义），右边应用内车牌键盘（先选省份，最多 8 位：7 位蓝牌，8 位新能源绿牌）和牌面的底色、文字色。改了立即保存并推给看车页。
+「车模」点开是全屏编辑浮层，三栏：左边是同一套看车页的大预览（能拖、能缩放），中间车漆（深蓝（出厂原车色）/ 珍珠白 / 亮黑 / 银灰 / 红 / 棕金属漆六个预设 + HEX 键盘、RGB 滑杆自定义），右边应用内车牌键盘（先选省份，最多 8 位：7 位蓝牌，8 位新能源绿牌）和牌面的底色、文字色。改了立即保存并推给看车页。浮层里的大预览不另外加载：打开时把极简导航卡上那块已经加载好的看车页借过来显示（同一块页面搬个家，`Car3DHost.lend` / `adoptFrom`，关掉还回去），所以一打开就是真车、角度车漆车牌都和主页卡片上的一致；主页的页面还没就绪时才自己加载，这期间不拿低模垫着，只显示加载进度。
 
 ### 6. 功能细到你想不到
 | | |
@@ -109,22 +109,23 @@ python tools/demo_broadcast.py 全要素    # 中文场景名直接可用
 | **保活** | 前台服务防低内存车机 LMK 杀桌面；后台数据层照收，回前台全量刷新 |
 | **飞行日志** | 可开关，写 /sdcard/nisalog/，14 天自动清理，U 盘可读 |
 | **防误触** | 应用卡内滑动选应用不翻页；滑到尽头继续同向滑才翻页——两个动作不打架 |
-| **看车** | 极简导航卡上的 36 帧 360° 看车：按住拖动转车、松手带惯性，滚轮 / 双指缩放，左下角「复位」「车色」两枚芯片；逐帧遮罩局部改色、逐帧透视车牌；当前帧、缩放、车色、车牌重启保留；素材缺失或页面起不来时自动退回低模车 |
+| **看车** | 极简导航卡上的 36 帧 360° 看车：按住拖动转车、松手带惯性，滚轮 / 双指缩放，左下角「复位」「车色」两枚芯片；逐帧遮罩局部改色、逐帧透视车牌；当前帧、缩放、放大后拖到的位置、车色、车牌重启保留，启动时先垫上次的快照（不闪低模）；素材缺失或页面起不来时自动退回低模车 |
 
 ### 7. 36 帧看车：拖动转车、逐帧遮罩改色、逐帧车牌
 
 | | |
 |---|---|
-| 页面 | `launcher/app/src/main/assets/car360/`：`index.html` + `css/viewer.css` + `js/viewer.js`（预加载、素材自检、切帧、惯性、缩放、复位、夜间）/ `gesture.js`（鼠标、滚轮、单指、双指）/ `color.js`（逐帧遮罩混色）/ `plate.js`（车牌四边形仿射）/ `storage.js`（启动参数、无桥时本地存储）。按目标 WebView（Android 4.4.3 自带的 Chromium 33）写：ES5，不依赖 PointerEvent / touch-action；只在拖动、惯性、改参数时重绘，页面隐藏时停惯性 |
-| 素材 | `images/frame_001.webp … frame_036.webp`（720×480 透明底，文件名按 `config/frames.json` 的 `files` 映射，页面再自然排序一次；也可 jpg / png）、`images/masks/frame_001_mask.png … frame_036_mask.png`（360×240，相对车体覆盖 28%–40%）、`config/frames.json`（`count: 36, spin: 1, start: 27, paint: "#293860", sensitivity: 18, files: …`）、`config/plate-positions.json`（`order: [tl,tr,br,bl]`，每帧 `front / rear` 四角归一化坐标或 `null`；前牌在帧 1–4、26–36，后牌在帧 8–22，共 30 帧有牌，6 帧看不到牌写 `null`）。全部已入库并打进 APK |
+| 页面 | `launcher/app/src/main/assets/car360/`：`index.html` + `css/viewer.css` + `js/viewer.js`（预加载、素材自检、切帧、惯性、缩放、复位、夜间、快照）/ `gesture.js`（鼠标、滚轮、单指、双指）/ `color.js`（逐帧遮罩混色）/ `plate.js`（车牌四边形仿射）/ `storage.js`（启动参数、无桥时本地存储）。按目标 WebView（Android 4.4.3 自带的 Chromium 33）写：ES5，不依赖 PointerEvent / touch-action；只在拖动、惯性、改参数时重绘，页面隐藏时停惯性。车的包围盒取自清单里的 `bounds`（`car360_assets.py scan` 离线算好），页面不再把 36 帧逐帧解码读像素 —— 那一遍在车机上要好几秒，是首屏慢的大头 |
+| 素材 | `images/frame_001.webp … frame_036.webp`（720×480 透明底，文件名按 `config/frames.json` 的 `files` 映射，页面再自然排序一次；也可 jpg / png）、`images/masks/frame_001_mask.png … frame_036_mask.png`（360×240，相对车体覆盖 28%–40%）、`config/frames.json`（`count: 36, spin: 1, start: 27, paint: "#293860", sensitivity: 18, bounds: [0.074, 0.226, 0.924, 0.770], files: …`，`bounds` 是 36 帧合起来车的包围盒，占帧图宽高的比例）、`config/plate-positions.json`（`order: [tl,tr,br,bl]`，每帧 `front / rear` 四角归一化坐标或 `null`；前牌在帧 1–4、26–36，后牌在帧 8–22，共 30 帧有牌，6 帧看不到牌写 `null`）。全部已入库并打进 APK |
 | 改色 | 不是 CSS filter：逐帧遮罩只有 alpha 有意义，只在遮罩盖住的像素上按原图亮度换色相——暗于原车色的按 `sqrt(亮度 / 原车色亮度)` 取目标色（开平方提亮暗部，否则深蓝原车的阴影漆面改白 / 银会发炭灰），亮于原车色的朝白挪；玻璃 / 轮胎 / 轮毂 / 灯 / 格栅 / 镀铬 / 车牌 / 背景由遮罩排除；缺任何一张遮罩就不改色并提示；和原车色只差几级的颜色不进改色流程 |
 | 车牌 | 每帧按自己的四角坐标画，看不到的帧不画（牌面侧过来整块窄于约 4 个 CSS 像素才不画）；牌面竖切 16 条仿射拼成四边形，颜色、文字、底色随视角变化；文字、底色、文字色可改（默认蓝牌，8 位新能源默认绿牌），空文字不出牌。原图里车头 / 车尾自带一块黄色牌，默认车牌会盖在它上面 |
-| 接入 | `ui/minim/Car360Web.java`（透明 WebView，只占车位那块空档；页面、脚本、图片、配置都由 `shouldInterceptRequest` 从 assets 里读，不出网；主文档 `index.html` 由 Java 读出来、把启动参数作为 `window.__CAR360_START__` 插进 `<head>` 后，用 `loadDataWithBaseURL(虚拟地址)` 装载 —— KitKat 上主文档请求不保证走拦截，子资源一定会；Java → JS 用 `evaluateJavascript`，JS → Java 用 `addJavascriptInterface` 的 `AndroidCar`）、`Car3DHost.java`（低模垫底，页面报就绪才显示看车页并放出两枚芯片）、`Car3D.java`（低模 + `startHash` 启动参数）、`Prefs.java`（保存） |
-| 启动参数 | 格式 `#c=<车色 rrggbb>&p=<URL 编码车牌>[&pb=<底色>][&pf=<字色>][&n=1 夜间][&f=<帧号>&z=<缩放>]`；原生层以 `window.__CAR360_START__` 注入（桌面调试时写地址栏 hash 也行）；`f`、`z` 成对出现才恢复上次视角 |
-| 保存 | 当前帧号、缩放（`carFrame` / `carZoom`）、车色、车牌文字 / 底色 / 文字色、开关都在 `Prefs`（SharedPreferences），重新进主页恢复 |
+| 接入 | `ui/minim/Car360Web.java`（透明 WebView，只占车位那块空档；页面、脚本、图片、配置都由 `shouldInterceptRequest` 从 assets 里读，不出网；主文档 `index.html` 由 Java 读出来、把启动参数装进页面里的占位 `window.__CAR360_START__=""`，用 `loadDataWithBaseURL(虚拟地址)` 装载 —— KitKat 上主文档请求不保证走拦截，子资源一定会；Java → JS 用 `evaluateJavascript`，JS → Java 用 `addJavascriptInterface` 的 `AndroidCar`）、`Car3DHost.java`（三层：低模只在看车页起不来时出来；启动时垫上次的快照 `files/car360-shot.png` + `car360-shot.json`，和现在的车色 / 车牌 / 昼夜 / 视角逐项相等、像素数正好等于车位才垫，页面就绪 300 毫秒后撤掉；页面报就绪才放出两枚芯片，并把 Prefs 里的车漆 / 车牌 / 昼夜再推一遍；设置页大预览用的也是它，看车页在主页卡片和它之间借进借出）、`Car3D.java`（低模 + `startHash` 启动参数 + `injectStart`）、`Prefs.java`（保存） |
+| 启动参数 | 格式 `#c=<车色 rrggbb>&p=<URL 编码车牌>[&pb=<底色>][&pf=<字色>][&n=1 夜间][&f=<帧号>&z=<缩放>&x=<横向偏移>&y=<纵向偏移>][&q=1]`；原生层按 `index.html` 里占位的**原文**找到位置、换成参数（`Car3D.injectStart`，不按标签名找：标签名在文件开头的注释里也会出现，v1.0.4 真机上就因此把参数插进了注释，保存的车牌 / 车色 / 视角没恢复）；桌面调试时写地址栏 hash 也行；`f`、`z` 成对出现才恢复上次视角；`q=1` = 车位上垫着快照，加载期间不画进度 |
+| 快照 | 看车页冷启动要一两秒，这期间车位上垫上次留下的那一张。页面就绪 800 毫秒后、以及每次进后台之前（`Car360Web.pauseAll`），原生层调 `Car360.API.shot()`：页面交出一张 PNG（只有车，底部的提示不进快照）和当时的帧号 / 缩放 / 偏移 / 车漆 / 车牌 / 昼夜（`AndroidCar.onShot` → `Car3DHost.Shot`，先写临时文件再改名）。车正转着时先停在正显示的那一帧、按它报视角，所以快照和 Prefs 里的视角永远是同一回事。下次启动第一帧就垫上它，看车页静默加载，就绪后撤掉 —— 换上看不出来 |
+| 保存 | 当前帧号、缩放、放大后拖到的位置（`carFrame` / `carZoom` / `carPanX` / `carPanY`）、车色、车牌文字 / 底色 / 字色、开关都在 `Prefs`（SharedPreferences），重新进主页恢复 |
 | 操作 | 按住左右拖动转车（移过 1/18 屏宽换 1 帧，松手带惯性减速）；滚轮或双指缩放 1–3 倍（以指针 / 双指中点为中心）；左下角「复位」= 角度和缩放回默认，「车色」= 打开设置里的车模编辑浮层；车外的触摸照常给原生控件 |
 
-**页面起不来时**：车位上退回低模车，并在车位左上角写一行「看车页不可用：<原因>（点这里重试）」—— 原因包括 WebView 建不起来、assets 缺文件、`config/frames.json` 读不到（带 HTTP 状态）、脚本出错（`window.onerror` 立即上报）、20 秒没报就绪等；完整原因同时写进 logcat（tag `Car360` / `Car3D`）。想直接只看低模：
+**页面起不来时**：车位上退回低模车，并在车位左上角写一行「看车页不可用：<原因>（点这里重试）」—— 原因包括 WebView 建不起来、assets 缺文件、`config/frames.json` 读不到（带 HTTP 状态）、脚本出错（`window.onerror` 立即上报）、20 秒没报就绪等；完整原因同时写进 logcat（tag `Car360` / `Car3D`）。看车页搬家（借给设置页大预览、还回来、昼夜切换换卡片）之后 3 秒没回应的，不算素材问题：丢掉这块自动重新加载，不用人点。想直接只看低模：
 
 ```sh
 adb shell am start -n io.github.ybshayu.ns/.HomeActivity --ez car3dOff true      # 再传 false 恢复
@@ -158,14 +159,14 @@ python -I -X utf8 tools/car360_assets.py check
 
 ```sh
 npm install --prefix tools --ignore-scripts puppeteer-core acorn
-node tools/check_car360.js launcher/app/src/main/assets/car360 _scratch/car360-check            # 合成帧图，96 项断言
-node tools/check_car360.js launcher/app/src/main/assets/car360 _scratch/car360-real-check --real # 入库的真实 36 帧，63 项通过（20 项只适用于合成帧图，跳过）
+node tools/check_car360.js launcher/app/src/main/assets/car360 _scratch/car360-check            # 合成帧图，108 项断言（含「原生层装进占位」的启动方式、快照与重载后头一帧逐像素比对）
+node tools/check_car360.js launcher/app/src/main/assets/car360 _scratch/car360-real-check --real # 入库的真实 36 帧，71 项通过（20 项只适用于合成帧图，跳过）
 node tools/check_annotator.js                                                                    # 标注工具冒烟检查
 javac -encoding UTF-8 -d _scratch/car3d launcher/app/src/main/java/io/github/ybshayu/ns/ui/minim/Car3D.java
-java -Dfile.encoding=UTF-8 -cp _scratch/car3d tools/Car3DCheck.java                               # 低模光栅 + 启动参数
+java -Dfile.encoding=UTF-8 -cp _scratch/car3d tools/Car3DCheck.java                               # 低模光栅 + 启动参数 + 快照和视角的比对
 ```
 
-**还没做的**：自动化检查只覆盖网页这一层。WebView 接入、透明叠加后卡片底色透不透得出来、触摸从原生转给页面、逐像素改色在 i.MX6 上的耗时、36 帧解码内存、SharedPreferences 落盘，都要在车机上验收，目前没有真机截图和实测数据。
+**还没做的**：自动化检查只覆盖网页这一层。WebView 接入、透明叠加后卡片底色透不透得出来、触摸从原生转给页面、逐像素改色在 i.MX6 上的耗时、36 帧解码内存、SharedPreferences 落盘，都要在车机上验收，目前没有真机截图和实测数据。启动快照同理：快照换成看车页的那一下看不看得出、进后台时快照存没存上（`files/car360-shot.png` / `.json`）、`toDataURL` 在 i.MX6 上的耗时，都只有电脑上的检查。
 
 动态壁纸使用和验证见 [动态壁纸说明](docs/dynamic-wallpaper.md)。本次基于 GitHub v1.0.2 / c3a98c1 整合。
 

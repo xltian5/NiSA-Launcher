@@ -340,7 +340,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                             if (angle) prefs.setCarAngle(carYaw, carPitch);
                             if (carPlate != null) prefs.setCarPlate(carPlate);
                             if (color) prefs.setCarColor(carColor);
-                            if (frame) prefs.setCarFrame(carFrame, carZoom);
+                            if (frame) prefs.setCarFrame(carFrame, carZoom, 0f, 0f);
                             if (getIntent().hasExtra("car3dOff")) prefs.setCar3dOff(getIntent().getBooleanExtra("car3dOff", false));
                             if (home != null) home.refreshMinimTheme();
                             if (getIntent().getBooleanExtra("openCarEditor", false)) {
@@ -832,6 +832,10 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
 
             public android.view.ViewGroup overlayHost() {
                 return stage;
+            }
+
+            public io.github.ybshayu.ns.ui.minim.Car3DHost carHost() {
+                return home == null ? null : home.carHost();
             }
         };
 

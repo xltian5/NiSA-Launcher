@@ -4,6 +4,12 @@
  "start": 27,
  "paint": "#293860",
  "sensitivity": 18,
+ "bounds": [
+  0.07413,
+  0.2258,
+  0.92448,
+  0.77003
+ ],
  "files": [
   "frame_001.webp",
   "frame_002.webp",
